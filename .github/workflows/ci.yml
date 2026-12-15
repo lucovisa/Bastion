@@ -12,6 +12,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
