@@ -403,7 +403,10 @@ fn handle_config_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
         Some("apply") => {
             ensure_default_config_non_destructive(layout)?;
             let cfg = load_bastion_config(layout)?;
-            let profile_name = args.get(3).map(String::as_str).unwrap_or(&cfg.profile.active);
+            let profile_name = args
+                .get(3)
+                .map(String::as_str)
+                .unwrap_or(&cfg.profile.active);
             let applied = apply_config_to_profile(layout, &cfg, profile_name)?;
             println!("{}", applied.display());
             Ok(())
@@ -427,8 +430,8 @@ fn handle_profile_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), St
         Some("list") => {
             let profiles_dir = layout.managed_dir("profiles")?;
             create_dir_safely(&layout.root, profiles_dir)?;
-            for entry in fs::read_dir(profiles_dir)
-                .map_err(|e| format!("failed listing profiles: {e}"))?
+            for entry in
+                fs::read_dir(profiles_dir).map_err(|e| format!("failed listing profiles: {e}"))?
             {
                 let entry = entry.map_err(|e| format!("failed reading profile entry: {e}"))?;
                 if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
@@ -444,12 +447,12 @@ fn handle_profile_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), St
 fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
     match args.get(2).map(String::as_str) {
         Some("export") => {
-            let profile = args
-                .get(3)
-                .ok_or_else(|| String::from("sync export requires <profile> <out_dir> [platform]"))?;
-            let out_dir = args
-                .get(4)
-                .ok_or_else(|| String::from("sync export requires <profile> <out_dir> [platform]"))?;
+            let profile = args.get(3).ok_or_else(|| {
+                String::from("sync export requires <profile> <out_dir> [platform]")
+            })?;
+            let out_dir = args.get(4).ok_or_else(|| {
+                String::from("sync export requires <profile> <out_dir> [platform]")
+            })?;
             let platform = match args.get(5).map(String::as_str) {
                 Some(p) => SyncPlatform::parse(p)?,
                 None => SyncPlatform::Linux,
@@ -460,23 +463,27 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
             let bundle = build_bundle(platform, profile, records)?;
             let validated_out = validate_within_root(&layout.root, Path::new(out_dir))?;
             write_bundle_dir(layout, &validated_out, &bundle)?;
-            println!("bundle_sha256={} (integrity check only; unsigned bundle)", bundle.bundle_sha256);
+            println!(
+                "bundle_sha256={} (integrity check only; unsigned bundle)",
+                bundle.bundle_sha256
+            );
             Ok(())
         }
         Some("import") => {
-            let profile = args
-                .get(3)
-                .ok_or_else(|| String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]"))?;
-            let bundle_dir = args
-                .get(4)
-                .ok_or_else(|| String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]"))?;
+            let profile = args.get(3).ok_or_else(|| {
+                String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]")
+            })?;
+            let bundle_dir = args.get(4).ok_or_else(|| {
+                String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]")
+            })?;
             let policy = match args.get(5).map(String::as_str) {
                 Some(p) if !p.starts_with("--") => ConflictPolicy::parse(p)?,
                 _ => ConflictPolicy::AbortOnConflict,
             };
             let allow_overwrite = args.iter().any(|a| a == "--overwrite");
             let bundle = read_bundle_dir(layout, Path::new(bundle_dir))?;
-            let report = apply_bundle_to_profile(layout, profile, &bundle, policy, allow_overwrite)?;
+            let report =
+                apply_bundle_to_profile(layout, profile, &bundle, policy, allow_overwrite)?;
             println!(
                 "applied={} conflicts={} resolved={} integrity_verified={}",
                 report.applied_count,

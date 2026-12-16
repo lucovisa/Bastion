@@ -153,10 +153,14 @@ enum TomlValue {
 
 pub fn validate_profile_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 {
-        return Err(String::from("profile name must be between 1 and 64 characters"));
+        return Err(String::from(
+            "profile name must be between 1 and 64 characters",
+        ));
     }
     if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        return Err(format!("invalid profile name '{name}': path separators or dot segments are forbidden"));
+        return Err(format!(
+            "invalid profile name '{name}': path separators or dot segments are forbidden"
+        ));
     }
     if !name
         .chars()
@@ -188,9 +192,7 @@ fn validate_homepage(homepage: &str) -> Result<(), String> {
 fn validate_search_engine(engine: &str) -> Result<(), String> {
     match engine {
         "duckduckgo" | "searxng" | "kagi" | "startpage" | "none" => Ok(()),
-        _ => Err(format!(
-            "unsupported preferences.search_engine '{engine}'"
-        )),
+        _ => Err(format!("unsupported preferences.search_engine '{engine}'")),
     }
 }
 
@@ -381,7 +383,9 @@ pub fn parse_bastion_toml(input: &str) -> Result<BastionConfig, String> {
 
         if trimmed.starts_with('[') {
             if !trimmed.ends_with(']') {
-                return Err(format!("line {line_no}: unclosed section header '{trimmed}'"));
+                return Err(format!(
+                    "line {line_no}: unclosed section header '{trimmed}'"
+                ));
             }
             let section_name = trimmed[1..trimmed.len() - 1].trim();
             match section_name {
@@ -569,7 +573,10 @@ pub fn load_bastion_config(layout: &PortableLayout) -> Result<BastionConfig, Str
     parse_bastion_toml(&content)
 }
 
-pub fn ensure_profile_dir(layout: &PortableLayout, profile_name: &str) -> Result<std::path::PathBuf, String> {
+pub fn ensure_profile_dir(
+    layout: &PortableLayout,
+    profile_name: &str,
+) -> Result<std::path::PathBuf, String> {
     validate_profile_name(profile_name)?;
     let profiles_root = layout.managed_dir("profiles")?;
     create_dir_safely(&layout.root, profiles_root)?;
@@ -586,13 +593,17 @@ pub fn apply_config_to_profile(
 ) -> Result<std::path::PathBuf, String> {
     validate_config(cfg)?;
     let profile_dir = ensure_profile_dir(layout, profile_name)?;
-    let applied_path = validate_within_root(&layout.root, &profile_dir.join("applied_config.toml"))?;
+    let applied_path =
+        validate_within_root(&layout.root, &profile_dir.join("applied_config.toml"))?;
     let rendered = render_bastion_toml(cfg);
     write_file_safely(&layout.root, &applied_path, rendered.as_bytes(), false)?;
     Ok(applied_path)
 }
 
-pub fn check_path_safety(layout: &PortableLayout, candidate: &Path) -> Result<std::path::PathBuf, String> {
+pub fn check_path_safety(
+    layout: &PortableLayout,
+    candidate: &Path,
+) -> Result<std::path::PathBuf, String> {
     validate_within_root(&layout.root, candidate)
 }
 
@@ -645,7 +656,8 @@ https_only = true
         let bad_scale = "schema_version = 1\n[appearance]\nui_scale = 5.0\n";
         assert!(parse_bastion_toml(bad_scale).is_err());
 
-        let manual_no_url = "schema_version = 1\n[network]\nproxy_mode = \"manual\"\nproxy_url = \"\"\n";
+        let manual_no_url =
+            "schema_version = 1\n[network]\nproxy_mode = \"manual\"\nproxy_url = \"\"\n";
         assert!(parse_bastion_toml(manual_no_url).is_err());
     }
 

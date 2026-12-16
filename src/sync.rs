@@ -251,7 +251,8 @@ pub fn build_bundle(
         rec.verify_integrity()?;
     }
     records.sort_by(|a, b| a.id.cmp(&b.id));
-    let bundle_sha256 = compute_bundle_digest(SYNC_FORMAT_VERSION, source_platform, profile_name, &records);
+    let bundle_sha256 =
+        compute_bundle_digest(SYNC_FORMAT_VERSION, source_platform, profile_name, &records);
     Ok(SyncBundle {
         format_version: SYNC_FORMAT_VERSION,
         source_platform,
@@ -279,9 +280,7 @@ pub fn verify_bundle_integrity(bundle: &SyncBundle) -> Result<(), String> {
         &bundle.records,
     );
     if bundle.bundle_sha256 != expected {
-        return Err(String::from(
-            "bundle SHA-256 integrity verification failed",
-        ));
+        return Err(String::from("bundle SHA-256 integrity verification failed"));
     }
     Ok(())
 }
@@ -433,10 +432,18 @@ pub fn read_bundle_dir(layout: &PortableLayout, bundle_dir: &Path) -> Result<Syn
     let manifest_path = validated_dir.join(MANIFEST_FILE);
     let records_path = validated_dir.join("records.v1");
 
-    let manifest_raw = fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("failed reading sync manifest '{}': {e}", manifest_path.display()))?;
-    let records_raw = fs::read_to_string(&records_path)
-        .map_err(|e| format!("failed reading sync records '{}': {e}", records_path.display()))?;
+    let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| {
+        format!(
+            "failed reading sync manifest '{}': {e}",
+            manifest_path.display()
+        )
+    })?;
+    let records_raw = fs::read_to_string(&records_path).map_err(|e| {
+        format!(
+            "failed reading sync records '{}': {e}",
+            records_path.display()
+        )
+    })?;
 
     let mut format_version: Option<u32> = None;
     let mut source_platform: Option<SyncPlatform> = None;
@@ -484,7 +491,8 @@ pub fn read_bundle_dir(layout: &PortableLayout, bundle_dir: &Path) -> Result<Syn
 
     let bundle = SyncBundle {
         format_version: format_version.ok_or_else(|| String::from("missing format_version"))?,
-        source_platform: source_platform.ok_or_else(|| String::from("missing source_platform"))?,
+        source_platform: source_platform
+            .ok_or_else(|| String::from("missing source_platform"))?,
         profile_name: profile_name.ok_or_else(|| String::from("missing profile_name"))?,
         records,
         bundle_sha256: bundle_sha256.ok_or_else(|| String::from("missing bundle_sha256"))?,
@@ -722,8 +730,8 @@ pub fn apply_bundle_to_profile(
     let prev_baseline = fs::read(&baseline_path).ok();
 
     let commit_result = (|| -> Result<(), String> {
-        let staged_state_bytes = fs::read(&staged_state)
-            .map_err(|e| format!("failed reading staged state: {e}"))?;
+        let staged_state_bytes =
+            fs::read(&staged_state).map_err(|e| format!("failed reading staged state: {e}"))?;
         let staged_base_bytes = fs::read(&staged_baseline)
             .map_err(|e| format!("failed reading staged baseline: {e}"))?;
         write_file_safely(&layout.root, &state_path, &staged_state_bytes, false)?;
@@ -751,7 +759,9 @@ pub fn apply_bundle_to_profile(
                 let _ = fs::remove_file(&baseline_path);
             }
         }
-        return Err(format!("sync commit failed, rolled back profile state: {err}"));
+        return Err(format!(
+            "sync commit failed, rolled back profile state: {err}"
+        ));
     }
 
     Ok(SyncReport {
@@ -895,7 +905,8 @@ mod tests {
             false,
         )
         .unwrap();
-        let initial_bundle = build_bundle(SyncPlatform::Linux, "default", vec![r_base.clone()]).unwrap();
+        let initial_bundle =
+            build_bundle(SyncPlatform::Linux, "default", vec![r_base.clone()]).unwrap();
         apply_bundle_to_profile(
             &layout,
             "default",
