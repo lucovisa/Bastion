@@ -491,8 +491,7 @@ pub fn read_bundle_dir(layout: &PortableLayout, bundle_dir: &Path) -> Result<Syn
 
     let bundle = SyncBundle {
         format_version: format_version.ok_or_else(|| String::from("missing format_version"))?,
-        source_platform: source_platform
-            .ok_or_else(|| String::from("missing source_platform"))?,
+        source_platform: source_platform.ok_or_else(|| String::from("missing source_platform"))?,
         profile_name: profile_name.ok_or_else(|| String::from("missing profile_name"))?,
         records,
         bundle_sha256: bundle_sha256.ok_or_else(|| String::from("missing bundle_sha256"))?,
