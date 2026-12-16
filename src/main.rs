@@ -59,8 +59,7 @@ impl PortableLayout {
     }
 
     pub fn ensure_initialized(&self) -> Result<(), String> {
-        // Directories are created lazily by the commands/operations that use them
-        // so launching `bastion` does not create empty directories or a `runtime/` directory.
+        // Директории создаются лениво только при обращении к нужной функции.
         Ok(())
     }
 
@@ -655,7 +654,7 @@ mod tests {
         layout_a.ensure_initialized().unwrap();
         write_file_safely(
             &layout_a.root,
-            &layout_a.managed_dir("config").unwrap().join("prefs.txt"),
+            &layout_a.ensure_dir("config").unwrap().join("prefs.txt"),
             b"theme=dark\n",
             false,
         )
