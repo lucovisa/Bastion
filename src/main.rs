@@ -59,7 +59,6 @@ impl PortableLayout {
     }
 
     pub fn ensure_initialized(&self) -> Result<(), String> {
-        // Директории создаются лениво только при обращении к нужной функции.
         Ok(())
     }
 
@@ -76,6 +75,10 @@ impl PortableLayout {
             .map(PathBuf::as_path)
             .ok_or_else(|| format!("unknown managed directory '{name}'"))
     }
+}
+
+pub fn resolve_icons_dir(layout: &PortableLayout) -> Result<PathBuf, String> {
+    resolve_managed_path(&layout.root, "icons")
 }
 
 fn build_candidate_roots(exe_parent: &Path) -> Vec<PathBuf> {

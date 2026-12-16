@@ -26,7 +26,6 @@ mkdir -p "$PORTABLE_DIR" "$FAKE_HOME" "$FAKE_XDG_CONFIG" "$FAKE_XDG_CACHE" "$FAK
 cp "$BIN_PATH" "$PORTABLE_DIR/bastion"
 chmod +x "$PORTABLE_DIR/bastion"
 
-# Startup status check must not create runtime/ or eager empty directories.
 strace -f -e trace=file -o "$STRACE_LOG" "$PORTABLE_DIR/bastion" >/dev/null
 
 if [ -e "$PORTABLE_DIR/runtime" ]; then
@@ -39,7 +38,6 @@ if [ -e "$PORTABLE_DIR/profiles" ] || [ -e "$PORTABLE_DIR/cache" ] || [ -e "$POR
   exit 1
 fi
 
-# Verify isolated child environment does not write into host/test home or XDG paths.
 strace -f -e trace=file -o "$STRACE_LOG" env -i \
   PATH="$PATH" \
   HOME="$FAKE_HOME" \

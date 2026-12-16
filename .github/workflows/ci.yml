@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  linux_verify_and_package:
     runs-on: ubuntu-latest
 
     steps:
@@ -42,8 +42,8 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Install system verification tools
-        run: sudo apt-get update && sudo apt-get install -y strace desktop-file-utils
+      - name: Install strace and zip
+        run: sudo apt-get update && sudo apt-get install -y strace zip
 
       - name: Build debug binary
         run: cargo build
@@ -54,36 +54,41 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Stage Linux package files
+      - name: Stage clean portable Bastion directory
         run: |
-          PKG_ROOT="dist/bastion-linux"
-          mkdir -p "$PKG_ROOT/usr/bin" \
-                   "$PKG_ROOT/usr/share/applications" \
-                   "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps" \
-                   "$PKG_ROOT/usr/share/pixmaps"
+          rm -rf staging/Bastion Bastion-Linux-x86_64.zip
+          mkdir -p staging/Bastion/icons
+          cp target/release/bastion staging/Bastion/bastion
+          chmod 755 staging/Bastion/bastion
+          cp assets/icons/bastion.png staging/Bastion/icons/bastion.png
+          cp assets/icons/bastion.svg staging/Bastion/icons/bastion.svg
 
-          cp target/release/bastion "$PKG_ROOT/usr/bin/bastion"
-          chmod 755 "$PKG_ROOT/usr/bin/bastion"
+          # Include engine/ only if non-empty real runtime files exist.
+          if [ -d engine ] && [ -n "$(ls -A engine 2>/dev/null)" ]; then
+            cp -r engine staging/Bastion/engine
+          fi
 
-          cp assets/icons/bastion.svg "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps/bastion.svg"
-          cp assets/icons/bastion.png "$PKG_ROOT/usr/share/pixmaps/bastion.png"
+          (cd staging && zip -r ../Bastion-Linux-x86_64.zip Bastion)
 
-          cat > "$PKG_ROOT/usr/share/applications/bastion.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Bastion
-          Comment=Portable web browser
-          Exec=/usr/bin/bastion
-          Icon=bastion
-          Terminal=false
-          Categories=Network;WebBrowser;
-          EOF
-
-          desktop-file-validate "$PKG_ROOT/usr/share/applications/bastion.desktop"
-
-      - name: Upload release artifact
+      - name: Upload Linux portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
           name: Bastion-Linux-x86_64
-          path: dist/bastion-linux/
+          path: Bastion-Linux-x86_64.zip
+          if-no-files-found: error
+
+  android_package:
+    runs-on: ubuntu-latest
+    # Requires an Android/GeckoView project (e.g., android/gradlew) and real GeckoView integration
+    # before producing a genuine installable Bastion-Android.apk.
+    if: false
+    steps:
+      - name: Build Android GeckoView APK
+        run: echo "Android GeckoView project is not yet present in this repository." && exit 1
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bastion-Android
+          path: Bastion-Android.apk
           if-no-files-found: error
