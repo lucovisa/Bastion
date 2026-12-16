@@ -42,8 +42,11 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Install strace
-        run: sudo apt-get update && sudo apt-get install -y strace
+      - name: Install system verification tools
+        run: sudo apt-get update && sudo apt-get install -y strace desktop-file-utils
+
+      - name: Build debug binary
+        run: cargo build
 
       - name: Verify zero footprint
         run: bash scripts/verify_zero_footprint.sh
@@ -51,9 +54,36 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Upload release binary
+      - name: Stage Linux package files
+        run: |
+          PKG_ROOT="dist/bastion-linux"
+          mkdir -p "$PKG_ROOT/usr/bin" \
+                   "$PKG_ROOT/usr/share/applications" \
+                   "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps" \
+                   "$PKG_ROOT/usr/share/pixmaps"
+
+          cp target/release/bastion "$PKG_ROOT/usr/bin/bastion"
+          chmod 755 "$PKG_ROOT/usr/bin/bastion"
+
+          cp assets/icons/bastion.svg "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps/bastion.svg"
+          cp assets/icons/bastion.png "$PKG_ROOT/usr/share/pixmaps/bastion.png"
+
+          cat > "$PKG_ROOT/usr/share/applications/bastion.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Bastion
+          Comment=Portable web browser
+          Exec=/usr/bin/bastion
+          Icon=bastion
+          Terminal=false
+          Categories=Network;WebBrowser;
+          EOF
+
+          desktop-file-validate "$PKG_ROOT/usr/share/applications/bastion.desktop"
+
+      - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
           name: Bastion-Linux-x86_64
-          path: target/release/bastion-phase1
+          path: dist/bastion-linux/
           if-no-files-found: error
