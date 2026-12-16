@@ -20,7 +20,7 @@ use sync::{
     read_bundle_dir, write_bundle_dir, ConflictPolicy, SyncPlatform,
 };
 
-const MANAGED_DIRS: [&str; 9] = [
+const MANAGED_DIRS: [&str; 8] = [
     "profiles",
     "cache",
     "config",
@@ -29,7 +29,6 @@ const MANAGED_DIRS: [&str; 9] = [
     "backups",
     "downloads",
     "temp",
-    "runtime",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,11 +59,16 @@ impl PortableLayout {
     }
 
     pub fn ensure_initialized(&self) -> Result<(), String> {
-        for (name, dir_path) in &self.dirs {
-            create_dir_safely(&self.root, dir_path)
-                .map_err(|e| format!("failed to initialize managed dir '{name}': {e}"))?;
-        }
+        // Directories are created lazily by the commands/operations that use them
+        // so launching `bastion` does not create empty directories or a `runtime/` directory.
         Ok(())
+    }
+
+    pub fn ensure_dir(&self, name: &str) -> Result<&Path, String> {
+        let dir_path = self.managed_dir(name)?;
+        create_dir_safely(&self.root, dir_path)
+            .map_err(|e| format!("failed to initialize managed dir '{name}': {e}"))?;
+        Ok(dir_path)
     }
 
     pub fn managed_dir(&self, name: &str) -> Result<&Path, String> {
@@ -358,17 +362,18 @@ pub fn write_file_safely(
 }
 
 fn apply_isolated_env(cmd: &mut Command, layout: &PortableLayout) -> Result<(), String> {
-    let config_dir = layout.managed_dir("config")?;
-    let cache_dir = layout.managed_dir("cache")?;
-    let temp_dir = layout.managed_dir("temp")?;
-    let profile_dir = layout.managed_dir("profiles")?;
+    let config_dir = layout.ensure_dir("config")?;
+    let cache_dir = layout.ensure_dir("cache")?;
+    let temp_dir = layout.ensure_dir("temp")?;
+    let profile_dir = layout.ensure_dir("profiles")?;
+    let logs_dir = layout.ensure_dir("logs")?;
 
     cmd.current_dir(&layout.root);
     cmd.env("HOME", profile_dir);
     cmd.env("XDG_CONFIG_HOME", config_dir);
     cmd.env("XDG_CACHE_HOME", cache_dir);
     cmd.env("XDG_DATA_HOME", profile_dir);
-    cmd.env("XDG_STATE_HOME", layout.managed_dir("logs")?);
+    cmd.env("XDG_STATE_HOME", logs_dir);
     cmd.env("TMPDIR", temp_dir);
     cmd.env("BASTION_PORTABLE_ROOT", &layout.root);
     Ok(())
@@ -428,8 +433,7 @@ fn handle_profile_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), St
             Ok(())
         }
         Some("list") => {
-            let profiles_dir = layout.managed_dir("profiles")?;
-            create_dir_safely(&layout.root, profiles_dir)?;
+            let profiles_dir = layout.ensure_dir("profiles")?;
             for entry in
                 fs::read_dir(profiles_dir).map_err(|e| format!("failed listing profiles: {e}"))?
             {
@@ -533,12 +537,32 @@ fn handle_engine_cmd(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn print_startup_status(layout: &PortableLayout) {
+    let eng = UnintegratedGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+    let st = eng.status();
+    println!("Bastion portable root: {}", layout.root.display());
+    println!(
+        "Status: {} ({}) - {}",
+        st.engine_name,
+        st.availability.as_str(),
+        st.summary
+    );
+    println!("No browser window was opened and no system Firefox binary was invoked.");
+    println!(
+        "Commands: resolve | validate <path> | write-sample <rel> [data] [--exclusive] | run-child <prog> [args...] | config ... | profile ... | sync ... | engine [linux-desktop|android]"
+    );
+}
+
 fn run_cli(args: &[String]) -> Result<(), String> {
     let exe = env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let layout = PortableLayout::discover_from_exe(&exe)?;
     layout.ensure_initialized()?;
 
     match args.get(1).map(String::as_str) {
+        None => {
+            print_startup_status(&layout);
+            Ok(())
+        }
         Some("resolve") => {
             println!("ROOT={}", layout.root.display());
             for (k, v) in &layout.dirs {
@@ -589,7 +613,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         Some("sync") => handle_sync_cmd(&layout, args),
         Some("engine") => handle_engine_cmd(args),
         _ => Err(String::from(
-            "usage: bastion <resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]>",
+            "usage: bastion [resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]]",
         )),
     }
 }
@@ -654,6 +678,25 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .contains("bundle_a"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_does_not_create_runtime_or_empty_dirs() {
+        let base = unique_temp_dir("lazy_startup");
+        let root = base.join("portable");
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("bastion");
+        fs::write(&exe, b"").unwrap();
+
+        let layout = PortableLayout::discover_from_exe(&exe).unwrap();
+        layout.ensure_initialized().unwrap();
+
+        assert!(!root.join("runtime").exists());
+        assert!(!root.join("profiles").exists());
+        assert!(!root.join("cache").exists());
+        assert!(!root.join("config").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

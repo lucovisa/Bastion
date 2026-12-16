@@ -1,4 +1,16 @@
 [package]
-name = "bastion-phase1"
+name = "bastion"
 version = "0.1.0"
 edition = "2021"
+
+[[bin]]
+name = "bastion"
+path = "src/main.rs"
+
+[package.metadata.deb]
+name = "bastion"
+assets = [
+    ["target/release/bastion", "usr/bin/bastion", "755"],
+    ["assets/icons/bastion.svg", "usr/share/icons/hicolor/scalable/apps/bastion.svg", "644"],
+    ["assets/icons/bastion.png", "usr/share/pixmaps/bastion.png", "644"],
+]
