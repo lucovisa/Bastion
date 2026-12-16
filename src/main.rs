@@ -1,4 +1,6 @@
-mod launcher;
+mod config;
+mod engine;
+mod sync;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -7,6 +9,16 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command};
+
+use config::{
+    apply_config_to_profile, ensure_default_config_non_destructive, ensure_profile_dir,
+    load_bastion_config, parse_bastion_toml, render_bastion_toml,
+};
+use engine::{GeckoEngine, TargetPlatform, UnintegratedGeckoEngine};
+use sync::{
+    apply_bundle_to_profile, build_bundle, collect_profile_records, read_bundle_dir,
+    write_bundle_dir, ConflictPolicy, SyncCategory, SyncPlatform, SyncRecord,
+};
 
 const MANAGED_DIRS: [&str; 9] = [
     "profiles",
@@ -218,7 +230,6 @@ pub fn validate_within_root(canonical_root: &Path, candidate: &Path) -> Result<P
         ));
     }
 
-    // Walk existing prefix components to reject symlink escapes.
     let mut probe = PathBuf::new();
     if norm_candidate.has_root() {
         probe.push(Component::RootDir.as_os_str());
@@ -363,51 +374,154 @@ fn apply_isolated_env(cmd: &mut Command, layout: &PortableLayout) -> Result<(), 
     Ok(())
 }
 
-fn parse_launch_args(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
-    let mut archive_path: Option<PathBuf> = None;
-    let mut expected_sha256: Option<String> = None;
-    let mut skip_version_check = false;
-    let mut extra_args = Vec::new();
-
-    let mut i = 2;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--archive-sha256" => {
-                let archive = args
-                    .get(i + 1)
-                    .ok_or_else(|| String::from("--archive-sha256 requires <file_path> <hex>"))?;
-                let hex = args
-                    .get(i + 2)
-                    .ok_or_else(|| String::from("--archive-sha256 requires <file_path> <hex>"))?;
-                archive_path = Some(PathBuf::from(archive));
-                expected_sha256 = Some(hex.clone());
-                i += 3;
-            }
-            "--skip-version-check" => {
-                skip_version_check = true;
-                i += 1;
-            }
-            "--" => {
-                extra_args.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            other => {
-                extra_args.push(other.to_string());
-                i += 1;
-            }
+fn handle_config_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
+    match args.get(2).map(String::as_str) {
+        Some("init") => {
+            let p = ensure_default_config_non_destructive(layout)?;
+            println!("{}", p.display());
+            Ok(())
         }
+        Some("validate") => {
+            if let Some(raw_path) = args.get(3) {
+                let checked = validate_within_root(&layout.root, Path::new(raw_path))?;
+                let content = fs::read_to_string(&checked)
+                    .map_err(|e| format!("failed reading '{}': {e}", checked.display()))?;
+                let _ = parse_bastion_toml(&content)?;
+            } else {
+                ensure_default_config_non_destructive(layout)?;
+                let _ = load_bastion_config(layout)?;
+            }
+            println!("valid");
+            Ok(())
+        }
+        Some("show") => {
+            ensure_default_config_non_destructive(layout)?;
+            let cfg = load_bastion_config(layout)?;
+            print!("{}", render_bastion_toml(&cfg));
+            Ok(())
+        }
+        Some("apply") => {
+            ensure_default_config_non_destructive(layout)?;
+            let cfg = load_bastion_config(layout)?;
+            let profile_name = args.get(3).map(String::as_str).unwrap_or(&cfg.profile.active);
+            let applied = apply_config_to_profile(layout, &cfg, profile_name)?;
+            println!("{}", applied.display());
+            Ok(())
+        }
+        _ => Err(String::from(
+            "usage: bastion config <init|validate [file]|show|apply [profile]>",
+        )),
     }
+}
 
-    if let (Some(arc), Some(hex)) = (archive_path, expected_sha256.as_deref()) {
-        launcher::verify_file_sha256(&arc, hex)?;
+fn handle_profile_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
+    match args.get(2).map(String::as_str) {
+        Some("create") => {
+            let name = args
+                .get(3)
+                .ok_or_else(|| String::from("profile create requires <name>"))?;
+            let dir = ensure_profile_dir(layout, name)?;
+            println!("{}", dir.display());
+            Ok(())
+        }
+        Some("list") => {
+            let profiles_dir = layout.managed_dir("profiles")?;
+            create_dir_safely(&layout.root, profiles_dir)?;
+            for entry in fs::read_dir(profiles_dir)
+                .map_err(|e| format!("failed listing profiles: {e}"))?
+            {
+                let entry = entry.map_err(|e| format!("failed reading profile entry: {e}"))?;
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                    println!("{}", entry.file_name().to_string_lossy());
+                }
+            }
+            Ok(())
+        }
+        _ => Err(String::from("usage: bastion profile <create <name>|list>")),
     }
+}
 
-    let cfg =
-        launcher::build_launch_config(layout, expected_sha256, skip_version_check, extra_args)?;
-    let status = launcher::launch_desktop_browser(layout, &cfg)?;
-    if !status.success() {
-        return Err(format!("browser exited with status: {status}"));
+fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
+    match args.get(2).map(String::as_str) {
+        Some("export") => {
+            let profile = args
+                .get(3)
+                .ok_or_else(|| String::from("sync export requires <profile> <out_dir> [platform]"))?;
+            let out_dir = args
+                .get(4)
+                .ok_or_else(|| String::from("sync export requires <profile> <out_dir> [platform]"))?;
+            let platform = match args.get(5).map(String::as_str) {
+                Some(p) => SyncPlatform::parse(p)?,
+                None => SyncPlatform::Linux,
+            };
+            ensure_default_config_non_destructive(layout)?;
+            let cfg = load_bastion_config(layout)?;
+            let records = collect_profile_records(layout, profile, &cfg)?;
+            let bundle = build_bundle(platform, profile, records)?;
+            let validated_out = validate_within_root(&layout.root, Path::new(out_dir))?;
+            write_bundle_dir(layout, &validated_out, &bundle)?;
+            println!("bundle_sha256={} (integrity check only; unsigned bundle)", bundle.bundle_sha256);
+            Ok(())
+        }
+        Some("import") => {
+            let profile = args
+                .get(3)
+                .ok_or_else(|| String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]"))?;
+            let bundle_dir = args
+                .get(4)
+                .ok_or_else(|| String::from("sync import requires <profile> <bundle_dir> [policy] [--overwrite]"))?;
+            let policy = match args.get(5).map(String::as_str) {
+                Some(p) if !p.starts_with("--") => ConflictPolicy::parse(p)?,
+                _ => ConflictPolicy::AbortOnConflict,
+            };
+            let allow_overwrite = args.iter().any(|a| a == "--overwrite");
+            let bundle = read_bundle_dir(layout, Path::new(bundle_dir))?;
+            let report = apply_bundle_to_profile(layout, profile, &bundle, policy, allow_overwrite)?;
+            println!(
+                "applied={} conflicts={} resolved={} integrity_verified={}",
+                report.applied_count,
+                report.conflict_count,
+                report.resolved_conflicts,
+                report.integrity_verified
+            );
+            Ok(())
+        }
+        Some("verify") => {
+            let bundle_dir = args
+                .get(3)
+                .ok_or_else(|| String::from("sync verify requires <bundle_dir>"))?;
+            let bundle = read_bundle_dir(layout, Path::new(bundle_dir))?;
+            println!(
+                "integrity_ok format_version={} platform={} records={} bundle_sha256={} (integrity only; not sender auth)",
+                bundle.format_version,
+                bundle.source_platform.as_str(),
+                bundle.records.len(),
+                bundle.bundle_sha256
+            );
+            Ok(())
+        }
+        _ => Err(String::from(
+            "usage: bastion sync <export <profile> <out_dir> [linux|android]|import <profile> <bundle_dir> [abort-on-conflict|keep-local|accept-incoming] [--overwrite]|verify <bundle_dir>>",
+        )),
     }
+}
+
+fn handle_engine_cmd(args: &[String]) -> Result<(), String> {
+    let platform = match args.get(2).map(String::as_str) {
+        None | Some("linux-desktop") => TargetPlatform::LinuxDesktop,
+        Some("android") => TargetPlatform::Android,
+        Some(other) => return Err(format!("unknown target platform '{other}'")),
+    };
+    let eng = UnintegratedGeckoEngine::for_platform(platform);
+    let st = eng.status();
+    println!(
+        "engine={} platform={} availability={} rendering_supported={} summary=\"{}\"",
+        st.engine_name,
+        st.capabilities.platform.as_str(),
+        st.availability.as_str(),
+        st.capabilities.rendering_supported,
+        st.summary
+    );
     Ok(())
 }
 
@@ -462,9 +576,12 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("launch") => parse_launch_args(&layout, args),
+        Some("config") => handle_config_cmd(&layout, args),
+        Some("profile") => handle_profile_cmd(&layout, args),
+        Some("sync") => handle_sync_cmd(&layout, args),
+        Some("engine") => handle_engine_cmd(args),
         _ => Err(String::from(
-            "usage: bastion-phase1 <resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|launch [--archive-sha256 <file> <hex>] [--skip-version-check] [-- <args...>]>",
+            "usage: bastion <resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]>",
         )),
     }
 }
@@ -566,6 +683,49 @@ mod tests {
         fs::write(&exe, b"").unwrap();
 
         assert!(PortableLayout::discover_from_exe(&exe).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_roundtrip_and_existing_profile_protection() {
+        let base = unique_temp_dir("sync_rt");
+        let root = base.join("portable");
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("bastion");
+        fs::write(&exe, b"").unwrap();
+
+        let layout = PortableLayout::discover_from_exe(&exe).unwrap();
+        layout.ensure_initialized().unwrap();
+        let cfg_path = ensure_default_config_non_destructive(&layout).unwrap();
+        let cfg = load_bastion_config(&layout).unwrap();
+        assert!(cfg_path.exists());
+
+        let records = collect_profile_records(&layout, "default", &cfg).unwrap();
+        let bundle = build_bundle(SyncPlatform::Linux, "default", records).unwrap();
+        let bundle_dir = root.join("temp").join("bundle_out");
+        write_bundle_dir(&layout, &bundle_dir, &bundle).unwrap();
+
+        // Existing profile without --overwrite must be protected.
+        let imported = read_bundle_dir(&layout, &bundle_dir).unwrap();
+        assert!(apply_bundle_to_profile(
+            &layout,
+            "default",
+            &imported,
+            ConflictPolicy::AbortOnConflict,
+            false,
+        )
+        .is_err());
+
+        let rep = apply_bundle_to_profile(
+            &layout,
+            "default",
+            &imported,
+            ConflictPolicy::AbortOnConflict,
+            true,
+        )
+        .unwrap();
+        assert!(rep.integrity_verified);
+
         let _ = fs::remove_dir_all(&base);
     }
 }
