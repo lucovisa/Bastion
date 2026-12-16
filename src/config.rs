@@ -534,7 +534,7 @@ pub fn render_bastion_toml(cfg: &BastionConfig) -> String {
 
 pub fn config_file_path(layout: &PortableLayout) -> Result<std::path::PathBuf, String> {
     let cfg_dir = layout.managed_dir("config")?;
-    validate_within_root(&layout.root, &cfg_dir.join(CONFIG_FILE_NAME))
+    check_path_safety(layout, &cfg_dir.join(CONFIG_FILE_NAME))
 }
 
 /// Initializes `config/bastion.toml` with safe defaults only when it does not exist yet.
@@ -581,7 +581,7 @@ pub fn ensure_profile_dir(
     let profiles_root = layout.managed_dir("profiles")?;
     create_dir_safely(&layout.root, profiles_root)?;
     let target = profiles_root.join(profile_name);
-    let validated = validate_within_root(&layout.root, &target)?;
+    let validated = check_path_safety(layout, &target)?;
     create_dir_safely(&layout.root, &validated)?;
     Ok(validated)
 }
@@ -593,8 +593,7 @@ pub fn apply_config_to_profile(
 ) -> Result<std::path::PathBuf, String> {
     validate_config(cfg)?;
     let profile_dir = ensure_profile_dir(layout, profile_name)?;
-    let applied_path =
-        validate_within_root(&layout.root, &profile_dir.join("applied_config.toml"))?;
+    let applied_path = check_path_safety(layout, &profile_dir.join("applied_config.toml"))?;
     let rendered = render_bastion_toml(cfg);
     write_file_safely(&layout.root, &applied_path, rendered.as_bytes(), false)?;
     Ok(applied_path)

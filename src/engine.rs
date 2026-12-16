@@ -100,11 +100,13 @@ mod tests {
     #[test]
     fn reports_honest_unintegrated_status_for_linux_and_android() {
         let linux_engine = UnintegratedGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+        assert_eq!(linux_engine.platform(), TargetPlatform::LinuxDesktop);
         let linux_status = linux_engine.status();
         assert_eq!(linux_status.availability, EngineAvailability::Unavailable);
         assert!(!linux_status.capabilities.rendering_supported);
 
         let android_engine = UnintegratedGeckoEngine::for_platform(TargetPlatform::Android);
+        assert_eq!(android_engine.platform(), TargetPlatform::Android);
         let android_status = android_engine.status();
         assert_eq!(android_status.availability, EngineAvailability::Unavailable);
         assert!(!android_status.capabilities.rendering_supported);

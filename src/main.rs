@@ -16,8 +16,8 @@ use config::{
 };
 use engine::{GeckoEngine, TargetPlatform, UnintegratedGeckoEngine};
 use sync::{
-    apply_bundle_to_profile, build_bundle, collect_profile_records, read_bundle_dir,
-    write_bundle_dir, ConflictPolicy, SyncCategory, SyncPlatform, SyncRecord,
+    apply_bundle_to_profile, build_bundle, bundle_path_arg, collect_profile_records,
+    read_bundle_dir, write_bundle_dir, ConflictPolicy, SyncPlatform,
 };
 
 const MANAGED_DIRS: [&str; 9] = [
@@ -461,7 +461,7 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
             let cfg = load_bastion_config(layout)?;
             let records = collect_profile_records(layout, profile, &cfg)?;
             let bundle = build_bundle(platform, profile, records)?;
-            let validated_out = validate_within_root(&layout.root, Path::new(out_dir))?;
+            let validated_out = validate_within_root(&layout.root, &bundle_path_arg(out_dir))?;
             write_bundle_dir(layout, &validated_out, &bundle)?;
             println!(
                 "bundle_sha256={} (integrity check only; unsigned bundle)",
@@ -481,7 +481,7 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
                 _ => ConflictPolicy::AbortOnConflict,
             };
             let allow_overwrite = args.iter().any(|a| a == "--overwrite");
-            let bundle = read_bundle_dir(layout, Path::new(bundle_dir))?;
+            let bundle = read_bundle_dir(layout, &bundle_path_arg(bundle_dir))?;
             let report =
                 apply_bundle_to_profile(layout, profile, &bundle, policy, allow_overwrite)?;
             println!(
@@ -497,7 +497,7 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
             let bundle_dir = args
                 .get(3)
                 .ok_or_else(|| String::from("sync verify requires <bundle_dir>"))?;
-            let bundle = read_bundle_dir(layout, Path::new(bundle_dir))?;
+            let bundle = read_bundle_dir(layout, &bundle_path_arg(bundle_dir))?;
             println!(
                 "integrity_ok format_version={} platform={} records={} bundle_sha256={} (integrity only; not sender auth)",
                 bundle.format_version,
@@ -514,12 +514,13 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
 }
 
 fn handle_engine_cmd(args: &[String]) -> Result<(), String> {
-    let platform = match args.get(2).map(String::as_str) {
+    let target = match args.get(2).map(String::as_str) {
         None | Some("linux-desktop") => TargetPlatform::LinuxDesktop,
         Some("android") => TargetPlatform::Android,
         Some(other) => return Err(format!("unknown target platform '{other}'")),
     };
-    let eng = UnintegratedGeckoEngine::for_platform(platform);
+    let eng = UnintegratedGeckoEngine::for_platform(target);
+    let _platform = eng.platform();
     let st = eng.status();
     println!(
         "engine={} platform={} availability={} rendering_supported={} summary=\"{}\"",

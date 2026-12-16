@@ -630,8 +630,8 @@ pub fn apply_bundle_to_profile(
                 if l == i {
                     merged.insert(id.clone(), l.clone());
                 } else {
-                    let loc_changed = base.map_or(true, |b| b != l);
-                    let inc_changed = base.map_or(true, |b| b != i);
+                    let loc_changed = base != Some(l);
+                    let inc_changed = base != Some(i);
                     if loc_changed && inc_changed {
                         conflict_count += 1;
                         match policy {
@@ -664,7 +664,7 @@ pub fn apply_bundle_to_profile(
                 applied_count += 1;
             }
             (Some(l), None) => {
-                let loc_changed = base.map_or(true, |b| b != l);
+                let loc_changed = base != Some(l);
                 if base.is_some() && !loc_changed {
                     // Absent from incoming after baseline implies deleted/removed in incoming.
                     applied_count += 1;
