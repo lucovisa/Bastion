@@ -69,11 +69,7 @@ impl BastionGeckoEngine {
 
 /// Ищет бинарник или рантайм Gecko только в каталоге `engine/` внутри portable-корня.
 pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
-    let candidates = [
-        "engine/gecko-runner",
-        "engine/gecko",
-        "engine/libxul.so",
-    ];
+    let candidates = ["engine/gecko-runner", "engine/gecko", "engine/libxul.so"];
 
     let mut found = Vec::new();
     for rel in candidates {
