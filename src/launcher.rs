@@ -1,6 +1,4 @@
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
 use crate::config::BastionConfig;
@@ -11,7 +9,7 @@ pub const DESKTOP_PROFILE_NAME: &str = "desktop-default";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchConfig {
-    pub runtime_exe: PathBuf,
+    pub engine_exe: PathBuf,
     pub profile_dir: PathBuf,
     pub homepage: String,
     pub extra_args: Vec<String>,
@@ -32,27 +30,27 @@ pub fn build_launch_config(
     cfg: &BastionConfig,
     extra_args: Vec<String>,
 ) -> Result<LaunchConfig, String> {
-    let runtime_exe = find_gecko_engine(layout)?.ok_or_else(|| {
+    let engine_exe = find_gecko_engine(layout)?.ok_or_else(|| {
         String::from("Gecko engine binary not found in engine/; download it in engine settings")
     })?;
     let profile_dir = prepare_desktop_profile(layout)?;
 
     Ok(LaunchConfig {
-        runtime_exe,
+        engine_exe,
         profile_dir,
         homepage: cfg.preferences.homepage.clone(),
         extra_args,
     })
 }
 
-pub fn spawn_gecko_runtime(
+pub fn spawn_gecko_engine(
     layout: &PortableLayout,
     launch_cfg: &LaunchConfig,
 ) -> Result<ExitStatus, String> {
-    let validated_runtime = crate::validate_within_root(&layout.root, &launch_cfg.runtime_exe)?;
+    let validated_engine = crate::validate_within_root(&layout.root, &launch_cfg.engine_exe)?;
     let validated_profile = crate::validate_within_root(&layout.root, &launch_cfg.profile_dir)?;
 
-    let mut cmd = Command::new(&validated_runtime);
+    let mut cmd = Command::new(&validated_engine);
     cmd.arg("--profile")
         .arg(&validated_profile)
         .arg("--no-remote")
@@ -67,7 +65,7 @@ pub fn spawn_gecko_runtime(
     cmd.status().map_err(|e| {
         format!(
             "failed launching Gecko engine '{}': {e}",
-            validated_runtime.display()
+            validated_engine.display()
         )
     })
 }
@@ -147,7 +145,7 @@ buf.set_text(
     "Bastion Desktop (Linux)\n\n"
     f"Домашняя страница: {homepage}\n"
     f"Профиль: {profile}\n"
-    "Вкладка/блок настроек «Движок»: укажите URL, нажмите «Скачать» или «Обновить» и переключите «Автообновление»."
+    "Настройки «Движок»: укажите URL, нажмите «Скачать» или «Обновить» и переключите «Автообновление»."
 )
 
 def on_open(_widget):
@@ -204,40 +202,6 @@ Gtk.main()
 
     if !status.success() {
         return Err(format!("GUI window exited with status {status}"));
-    }
-    Ok(())
-}
-
-pub fn verify_file_sha256(file_path: &Path, expected_hex: &str) -> Result<(), String> {
-    let normalized_expected = expected_hex.trim().to_ascii_lowercase();
-    if normalized_expected.len() != 64
-        || !normalized_expected.chars().all(|c| c.is_ascii_hexdigit())
-    {
-        return Err(String::from(
-            "expected SHA-256 must be a 64-character hex string",
-        ));
-    }
-
-    let mut file = File::open(file_path).map_err(|e| {
-        format!(
-            "failed opening file '{}' for SHA-256 check: {e}",
-            file_path.display()
-        )
-    })?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).map_err(|e| {
-        format!(
-            "failed reading file '{}' for SHA-256 check: {e}",
-            file_path.display()
-        )
-    })?;
-
-    let digest_hex = crate::sync::sha256_bytes(&buf);
-    if digest_hex != normalized_expected {
-        return Err(format!(
-            "SHA-256 mismatch for '{}': got {digest_hex}, expected {normalized_expected}",
-            file_path.display()
-        ));
     }
     Ok(())
 }

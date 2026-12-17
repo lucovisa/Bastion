@@ -19,7 +19,7 @@ use engine::{
     download_or_update_engine, run_auto_update_if_enabled, BastionGeckoEngine, EngineAvailability,
     GeckoEngine, TargetPlatform,
 };
-use launcher::{build_launch_config, open_linux_browser_window, spawn_gecko_runtime};
+use launcher::{build_launch_config, open_linux_browser_window, spawn_gecko_engine};
 use sync::{
     apply_bundle_to_profile, build_bundle, bundle_path_arg, collect_profile_records,
     read_bundle_dir, write_bundle_dir, ConflictPolicy, SyncPlatform,
@@ -562,7 +562,7 @@ fn handle_engine_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
             println!(
                 "engine={} platform={} availability={} rendering_supported={} path={:?} summary=\"{}\"",
                 st.engine_name,
-                st.capabilities.platform.as_str(),
+                eng.platform().as_str(),
                 st.availability.as_str(),
                 st.capabilities.rendering_supported,
                 st.engine_path,
@@ -580,7 +580,7 @@ fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
     }
     let extra_args: Vec<String> = args.iter().skip(3).cloned().collect();
     let launch_cfg = build_launch_config(layout, &cfg, extra_args)?;
-    let status = spawn_gecko_runtime(layout, &launch_cfg)?;
+    let status = spawn_gecko_engine(layout, &launch_cfg)?;
     if !status.success() {
         return Err(format!("Gecko engine exited with status: {status}"));
     }

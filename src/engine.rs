@@ -70,8 +70,7 @@ impl BastionGeckoEngine {
     }
 }
 
-/// Ищет исполняемый бинарник Gecko только внутри `layout.root/engine/`.
-/// Не создаёт каталоги и не трогает внешние пути.
+// Ищем бинарник движка Gecko только внутри папки engine/ рядом с bastion.
 pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
     let candidates = ["engine/gecko-runner", "engine/gecko"];
 
@@ -109,7 +108,7 @@ impl GeckoEngine for BastionGeckoEngine {
         match self.platform {
             TargetPlatform::LinuxDesktop => match find_gecko_engine(layout) {
                 Ok(Some(bin)) => EngineStatus {
-                    engine_name: "gecko-linux",
+                    engine_name: "gecko-core",
                     availability: EngineAvailability::Ready,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -120,7 +119,7 @@ impl GeckoEngine for BastionGeckoEngine {
                     summary: String::from("Gecko engine ready in engine/"),
                 },
                 Ok(None) => EngineStatus {
-                    engine_name: "gecko-linux",
+                    engine_name: "gecko-core",
                     availability: EngineAvailability::MissingEngine,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -128,10 +127,10 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: None,
-                    summary: String::from("Engine not found in engine/; use download/update"),
+                    summary: String::from("Engine not found in engine/; download or update it"),
                 },
                 Err(err) => EngineStatus {
-                    engine_name: "gecko-linux",
+                    engine_name: "gecko-core",
                     availability: EngineAvailability::Unsupported,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -157,8 +156,7 @@ impl GeckoEngine for BastionGeckoEngine {
     }
 }
 
-/// Скачивает бинарник движка по явно заданному HTTP/HTTPS URL, проверяет SHA-256 (если указан)
-/// и сохраняет в `layout.root/engine/gecko-runner` только при явном вызове обновления.
+// Качаем бинарник движка по URL, проверяем SHA-256 (если задан) и кладём в engine/gecko-runner.
 pub fn download_or_update_engine(
     layout: &PortableLayout,
     cfg: &BastionConfig,
@@ -232,4 +230,48 @@ pub fn run_auto_update_if_enabled(
     }
     let updated = download_or_update_engine(layout, cfg, None)?;
     Ok(Some(updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::process;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let p = env::temp_dir().join(format!("bastion_eng_{label}_{}_{}", process::id(), nanos));
+        fs::create_dir_all(&p).unwrap();
+        fs::canonicalize(&p).unwrap()
+    }
+
+    #[test]
+    fn probes_missing_and_present_engine_in_engine_dir() {
+        let root = temp_root("probe");
+        let exe = root.join("bastion");
+        fs::write(&exe, b"").unwrap();
+        let layout = PortableLayout::discover_from_exe(&exe).unwrap();
+
+        let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+        assert_eq!(eng.platform(), TargetPlatform::LinuxDesktop);
+        let st_missing = eng.probe(&layout);
+        assert_eq!(st_missing.availability, EngineAvailability::MissingEngine);
+        assert!(!st_missing.capabilities.rendering_supported);
+
+        let engine_dir = root.join("engine");
+        fs::create_dir_all(&engine_dir).unwrap();
+        let runner = engine_dir.join("gecko-runner");
+        fs::write(&runner, b"#!/bin/sh\nexit 0\n").unwrap();
+
+        let st_ready = eng.probe(&layout);
+        assert_eq!(st_ready.availability, EngineAvailability::Ready);
+        assert!(st_ready.capabilities.rendering_supported);
+        assert_eq!(st_ready.engine_path, Some(runner));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
