@@ -588,6 +588,19 @@ fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
 }
 
 fn start_default_ui(layout: &PortableLayout) -> Result<(), String> {
+    // В среде без графического дисплея (например, в CI) не падаем с ошибкой окна.
+    if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
+        let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+        let st = eng.probe(layout);
+        println!(
+            "Bastion headless mode: root={} engine={} availability={}",
+            layout.root.display(),
+            st.engine_name,
+            st.availability.as_str()
+        );
+        return Ok(());
+    }
+
     let cfg = load_bastion_config(layout).unwrap_or_default();
     if let Err(err) = run_auto_update_if_enabled(layout, &cfg) {
         eprintln!("auto-update warning: {err}");
