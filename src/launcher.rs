@@ -1,25 +1,28 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
-use crate::config::BastionConfig;
-use crate::engine::find_gecko_engine;
+use crate::config::{BastionConfig, ProxyMode};
+use crate::engine::find_chromium_engine;
 use crate::PortableLayout;
 
 pub const DESKTOP_PROFILE_NAME: &str = "desktop-default";
+pub const TOR_PROFILE_NAME: &str = "tor-ephemeral";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchConfig {
     pub engine_exe: PathBuf,
     pub profile_dir: PathBuf,
     pub homepage: String,
+    pub tor_mode: bool,
+    pub proxy_url: Option<String>,
     pub extra_args: Vec<String>,
 }
 
-pub fn prepare_desktop_profile(layout: &PortableLayout) -> Result<PathBuf, String> {
+pub fn prepare_profile(layout: &PortableLayout, name: &str) -> Result<PathBuf, String> {
     let profiles_dir = layout.managed_dir("profiles")?;
     crate::create_dir_safely(&layout.root, profiles_dir)?;
 
-    let profile_path = profiles_dir.join(DESKTOP_PROFILE_NAME);
+    let profile_path = profiles_dir.join(name);
     let validated = crate::validate_within_root(&layout.root, &profile_path)?;
     crate::create_dir_safely(&layout.root, &validated)?;
     Ok(validated)
@@ -28,22 +31,39 @@ pub fn prepare_desktop_profile(layout: &PortableLayout) -> Result<PathBuf, Strin
 pub fn build_launch_config(
     layout: &PortableLayout,
     cfg: &BastionConfig,
+    tor_mode: bool,
     extra_args: Vec<String>,
 ) -> Result<LaunchConfig, String> {
-    let engine_exe = find_gecko_engine(layout)?.ok_or_else(|| {
-        String::from("Gecko engine binary not found in engine/; download it in engine settings")
+    let engine_exe = find_chromium_engine(layout)?.ok_or_else(|| {
+        String::from("Chromium/CEF engine binary not found in engine/; download it in settings")
     })?;
-    let profile_dir = prepare_desktop_profile(layout)?;
+    let profile_name = if tor_mode {
+        TOR_PROFILE_NAME
+    } else {
+        DESKTOP_PROFILE_NAME
+    };
+    let profile_dir = prepare_profile(layout, profile_name)?;
+
+    let proxy_url = if tor_mode {
+        Some(String::from("socks5://127.0.0.1:9050"))
+    } else if cfg.network.proxy_mode == ProxyMode::Manual && !cfg.network.proxy_url.trim().is_empty()
+    {
+        Some(cfg.network.proxy_url.trim().to_string())
+    } else {
+        None
+    };
 
     Ok(LaunchConfig {
         engine_exe,
         profile_dir,
         homepage: cfg.preferences.homepage.clone(),
+        tor_mode,
+        proxy_url,
         extra_args,
     })
 }
 
-pub fn spawn_gecko_engine(
+pub fn spawn_chromium_engine(
     layout: &PortableLayout,
     launch_cfg: &LaunchConfig,
 ) -> Result<ExitStatus, String> {
@@ -51,10 +71,26 @@ pub fn spawn_gecko_engine(
     let validated_profile = crate::validate_within_root(&layout.root, &launch_cfg.profile_dir)?;
 
     let mut cmd = Command::new(&validated_engine);
-    cmd.arg("--profile")
-        .arg(&validated_profile)
-        .arg("--no-remote")
-        .arg(&launch_cfg.homepage);
+    cmd.arg(format!("--user-data-dir={}", validated_profile.display()));
+    cmd.arg("--no-first-run");
+    cmd.arg("--no-default-browser-check");
+    cmd.arg("--disable-background-networking");
+    cmd.arg("--disable-component-update");
+
+    if let Some(proxy) = &launch_cfg.proxy_url {
+        cmd.arg(format!("--proxy-server={proxy}"));
+        if launch_cfg.tor_mode {
+            // Не даём Chromium резолвить DNS напрямую мимо прокси Tor.
+            cmd.arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1");
+        }
+    }
+
+    if launch_cfg.tor_mode {
+        cmd.arg("--incognito");
+        cmd.env("BASTION_TOR_MODE", "1");
+    }
+
+    cmd.arg(&launch_cfg.homepage);
 
     if !launch_cfg.extra_args.is_empty() {
         cmd.args(&launch_cfg.extra_args);
@@ -64,7 +100,7 @@ pub fn spawn_gecko_engine(
 
     cmd.status().map_err(|e| {
         format!(
-            "failed launching Gecko engine '{}': {e}",
+            "failed launching Chromium/CEF engine '{}': {e}",
             validated_engine.display()
         )
     })
@@ -100,9 +136,10 @@ icon_file = sys.argv[4]
 exe_path = sys.argv[5]
 auto_update = sys.argv[6] == "1"
 update_url = sys.argv[7]
+proxy_url = sys.argv[8]
 
-win = Gtk.Window(title="Bastion")
-win.set_default_size(980, 660)
+win = Gtk.Window(title="Bastion (Chromium)")
+win.set_default_size(1000, 680)
 if icon_file and os.path.exists(icon_file):
     try:
         win.set_icon(GdkPixbuf.Pixbuf.new_from_file(icon_file))
@@ -116,12 +153,14 @@ topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 url_entry = Gtk.Entry()
 url_entry.set_text(homepage)
 go_btn = Gtk.Button(label="Открыть")
+tor_btn = Gtk.Button(label="Новое Tor-окно")
 topbar.pack_start(url_entry, True, True, 0)
 topbar.pack_start(go_btn, False, False, 0)
+topbar.pack_start(tor_btn, False, False, 0)
 
 engine_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 url_upd_entry = Gtk.Entry()
-url_upd_entry.set_placeholder_text("URL движка (https://...)")
+url_upd_entry.set_placeholder_text("URL движка CEF/Chromium (https://...)")
 url_upd_entry.set_text(update_url)
 download_btn = Gtk.Button(label="Скачать")
 update_btn = Gtk.Button(label="Обновить")
@@ -133,7 +172,7 @@ engine_box.pack_start(update_btn, False, False, 0)
 engine_box.pack_start(auto_chk, False, False, 0)
 
 status_label = Gtk.Label(
-    label=f"Профиль: {profile} | Движок Gecko: {'готов' if engine_ready else 'не установлен'}",
+    label=f"Профиль: {profile} | Движок Chromium/CEF: {'готов' if engine_ready else 'не установлен'}",
     xalign=0,
 )
 
@@ -142,15 +181,20 @@ body.set_editable(False)
 body.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
 buf = body.get_buffer()
 buf.set_text(
-    "Bastion Desktop (Linux)\n\n"
+    "Bastion Desktop (Linux / Chromium)\n\n"
     f"Домашняя страница: {homepage}\n"
     f"Профиль: {profile}\n"
-    "Настройки «Движок»: укажите URL, нажмите «Скачать» или «Обновить» и переключите «Автообновление»."
+    f"Прокси из конфига: {proxy_url or 'нет (системный маршрут / VPN)'}\n"
+    "«Новое Tor-окно» запускает изолированный профиль с --proxy-server=socks5://127.0.0.1:9050 и защитой от утечки DNS."
 )
 
 def on_open(_widget):
     target = url_entry.get_text().strip() or homepage
     subprocess.Popen([exe_path, "launch", target])
+
+def on_tor_open(_widget):
+    target = url_entry.get_text().strip() or homepage
+    subprocess.Popen([exe_path, "launch-tor", target])
 
 def run_engine_action(mode):
     u = url_upd_entry.get_text().strip()
@@ -170,6 +214,7 @@ def on_auto_toggled(chk):
 
 go_btn.connect("clicked", on_open)
 url_entry.connect("activate", on_open)
+tor_btn.connect("clicked", on_tor_open)
 download_btn.connect("clicked", lambda _w: run_engine_action("download"))
 update_btn.connect("clicked", lambda _w: run_engine_action("update"))
 auto_chk.connect("toggled", on_auto_toggled)
@@ -184,7 +229,7 @@ win.show_all()
 Gtk.main()
 "#;
 
-    let profile_dir = prepare_desktop_profile(layout)?;
+    let profile_dir = prepare_profile(layout, DESKTOP_PROFILE_NAME)?;
     let exe_path = std::env::current_exe().unwrap_or_else(|_| layout.root.join("bastion"));
 
     let status = Command::new("python3")
@@ -197,6 +242,7 @@ Gtk.main()
         .arg(&exe_path)
         .arg(if cfg.engine.auto_update { "1" } else { "0" })
         .arg(&cfg.engine.update_url)
+        .arg(&cfg.network.proxy_url)
         .status()
         .map_err(|e| format!("failed launching GUI window: {e}"))?;
 

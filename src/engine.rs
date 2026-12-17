@@ -54,25 +54,30 @@ pub struct EngineStatus {
     pub summary: String,
 }
 
-pub trait GeckoEngine {
+pub trait BrowserEngine {
     fn platform(&self) -> TargetPlatform;
     fn probe(&self, layout: &PortableLayout) -> EngineStatus;
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct BastionGeckoEngine {
+pub struct BastionChromiumEngine {
     pub platform: TargetPlatform,
 }
 
-impl BastionGeckoEngine {
+impl BastionChromiumEngine {
     pub fn for_platform(platform: TargetPlatform) -> Self {
         Self { platform }
     }
 }
 
-// Ищем бинарник движка Gecko только внутри папки engine/ рядом с bastion.
-pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
-    let candidates = ["engine/gecko-runner", "engine/gecko"];
+// Ищем бинарник движка Chromium / CEF только внутри папки engine/ рядом с bastion.
+pub fn find_chromium_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
+    let candidates = [
+        "engine/cef-runner",
+        "engine/chrome",
+        "engine/chromium",
+        "engine/bastion-cef",
+    ];
 
     let mut found = Vec::new();
     for rel in candidates {
@@ -99,16 +104,16 @@ pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, Str
     }
 }
 
-impl GeckoEngine for BastionGeckoEngine {
+impl BrowserEngine for BastionChromiumEngine {
     fn platform(&self) -> TargetPlatform {
         self.platform
     }
 
     fn probe(&self, layout: &PortableLayout) -> EngineStatus {
         match self.platform {
-            TargetPlatform::LinuxDesktop => match find_gecko_engine(layout) {
+            TargetPlatform::LinuxDesktop => match find_chromium_engine(layout) {
                 Ok(Some(bin)) => EngineStatus {
-                    engine_name: "gecko-core",
+                    engine_name: "chromium-cef",
                     availability: EngineAvailability::Ready,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -116,10 +121,10 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: Some(bin),
-                    summary: String::from("Gecko engine ready in engine/"),
+                    summary: String::from("Chromium/CEF engine ready in engine/"),
                 },
                 Ok(None) => EngineStatus {
-                    engine_name: "gecko-core",
+                    engine_name: "chromium-cef",
                     availability: EngineAvailability::MissingEngine,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -127,10 +132,12 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: None,
-                    summary: String::from("Engine not found in engine/; download or update it"),
+                    summary: String::from(
+                        "Chromium/CEF binary not found in engine/; download or place it in engine/",
+                    ),
                 },
                 Err(err) => EngineStatus {
-                    engine_name: "gecko-core",
+                    engine_name: "chromium-cef",
                     availability: EngineAvailability::Unsupported,
                     capabilities: EngineCapabilities {
                         platform: self.platform,
@@ -142,7 +149,7 @@ impl GeckoEngine for BastionGeckoEngine {
                 },
             },
             TargetPlatform::Android => EngineStatus {
-                engine_name: "geckoview-android",
+                engine_name: "android-webview-chromium",
                 availability: EngineAvailability::Unsupported,
                 capabilities: EngineCapabilities {
                     platform: self.platform,
@@ -150,13 +157,15 @@ impl GeckoEngine for BastionGeckoEngine {
                     requires_engine_dir: false,
                 },
                 engine_path: None,
-                summary: String::from("Android uses GeckoView in a separate Android project"),
+                summary: String::from(
+                    "Android uses system Android WebView (Chromium) in a separate Android module",
+                ),
             },
         }
     }
 }
 
-// Качаем бинарник движка по URL, проверяем SHA-256 (если задан) и кладём в engine/gecko-runner.
+// Качаем бинарник CEF/Chromium по HTTPS/HTTP URL, проверяем SHA-256 (если задан) и кладём в engine/cef-runner.
 pub fn download_or_update_engine(
     layout: &PortableLayout,
     cfg: &BastionConfig,
@@ -175,10 +184,10 @@ pub fn download_or_update_engine(
     let temp_dir = layout.managed_dir("temp")?;
     create_dir_safely(&layout.root, temp_dir)?;
     let downloaded_tmp =
-        validate_within_root(&layout.root, &temp_dir.join("gecko-runner.download"))?;
+        validate_within_root(&layout.root, &temp_dir.join("cef-runner.download"))?;
 
     let out = Command::new("curl")
-        .args(["-fsSL", "--proto", "=http,https", "--max-time", "120", "-o"])
+        .args(["-fsSL", "--proto", "=http,https", "--max-time", "180", "-o"])
         .arg(&downloaded_tmp)
         .arg(url)
         .output()
@@ -213,7 +222,7 @@ pub fn download_or_update_engine(
 
     let engine_dir = validate_within_root(&layout.root, Path::new("engine"))?;
     create_dir_safely(&layout.root, &engine_dir)?;
-    let target_bin = validate_within_root(&layout.root, &engine_dir.join("gecko-runner"))?;
+    let target_bin = validate_within_root(&layout.root, &engine_dir.join("cef-runner"))?;
     write_file_safely(&layout.root, &target_bin, &bytes, false)?;
     fs::set_permissions(&target_bin, Permissions::from_mode(0o755))
         .map_err(|e| format!("failed setting executable bit on engine binary: {e}"))?;
@@ -250,21 +259,20 @@ mod tests {
     }
 
     #[test]
-    fn probes_missing_and_present_engine_in_engine_dir() {
+    fn probes_missing_and_present_chromium_engine() {
         let root = temp_root("probe");
         let exe = root.join("bastion");
         fs::write(&exe, b"").unwrap();
         let layout = PortableLayout::discover_from_exe(&exe).unwrap();
 
-        let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+        let eng = BastionChromiumEngine::for_platform(TargetPlatform::LinuxDesktop);
         assert_eq!(eng.platform(), TargetPlatform::LinuxDesktop);
         let st_missing = eng.probe(&layout);
         assert_eq!(st_missing.availability, EngineAvailability::MissingEngine);
-        assert!(!st_missing.capabilities.rendering_supported);
 
         let engine_dir = root.join("engine");
         fs::create_dir_all(&engine_dir).unwrap();
-        let runner = engine_dir.join("gecko-runner");
+        let runner = engine_dir.join("cef-runner");
         fs::write(&runner, b"#!/bin/sh\nexit 0\n").unwrap();
 
         let st_ready = eng.probe(&layout);

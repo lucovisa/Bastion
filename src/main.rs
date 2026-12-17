@@ -16,10 +16,10 @@ use config::{
     load_bastion_config, parse_bastion_toml, render_bastion_toml, save_bastion_config,
 };
 use engine::{
-    download_or_update_engine, run_auto_update_if_enabled, BastionGeckoEngine, EngineAvailability,
-    GeckoEngine, TargetPlatform,
+    download_or_update_engine, run_auto_update_if_enabled, BastionChromiumEngine, BrowserEngine,
+    EngineAvailability, TargetPlatform,
 };
-use launcher::{build_launch_config, open_linux_browser_window, spawn_gecko_engine};
+use launcher::{build_launch_config, open_linux_browser_window, spawn_chromium_engine};
 use sync::{
     apply_bundle_to_profile, build_bundle, bundle_path_arg, collect_profile_records,
     read_bundle_dir, write_bundle_dir, ConflictPolicy, SyncPlatform,
@@ -557,7 +557,7 @@ fn handle_engine_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
                 Some("android") => TargetPlatform::Android,
                 Some(other) => return Err(format!("unknown target platform '{other}'")),
             };
-            let eng = BastionGeckoEngine::for_platform(target);
+            let eng = BastionChromiumEngine::for_platform(target);
             let st = eng.probe(layout);
             println!(
                 "engine={} platform={} availability={} rendering_supported={} path={:?} summary=\"{}\"",
@@ -573,24 +573,23 @@ fn handle_engine_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
     }
 }
 
-fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
+fn handle_launch_cmd(layout: &PortableLayout, args: &[String], tor_mode: bool) -> Result<(), String> {
     let mut cfg = load_bastion_config(layout).unwrap_or_default();
     if let Some(url) = args.get(2) {
         cfg.preferences.homepage = url.clone();
     }
     let extra_args: Vec<String> = args.iter().skip(3).cloned().collect();
-    let launch_cfg = build_launch_config(layout, &cfg, extra_args)?;
-    let status = spawn_gecko_engine(layout, &launch_cfg)?;
+    let launch_cfg = build_launch_config(layout, &cfg, tor_mode, extra_args)?;
+    let status = spawn_chromium_engine(layout, &launch_cfg)?;
     if !status.success() {
-        return Err(format!("Gecko engine exited with status: {status}"));
+        return Err(format!("Chromium/CEF engine exited with status: {status}"));
     }
     Ok(())
 }
 
 fn start_default_ui(layout: &PortableLayout) -> Result<(), String> {
-    // В среде без графического дисплея (например, в CI) не падаем с ошибкой окна.
     if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
-        let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+        let eng = BastionChromiumEngine::for_platform(TargetPlatform::LinuxDesktop);
         let st = eng.probe(layout);
         println!(
             "Bastion headless mode: root={} engine={} availability={}",
@@ -605,7 +604,7 @@ fn start_default_ui(layout: &PortableLayout) -> Result<(), String> {
     if let Err(err) = run_auto_update_if_enabled(layout, &cfg) {
         eprintln!("auto-update warning: {err}");
     }
-    let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+    let eng = BastionChromiumEngine::for_platform(TargetPlatform::LinuxDesktop);
     let st = eng.probe(layout);
     let engine_ready = st.availability == EngineAvailability::Ready;
     open_linux_browser_window(layout, &cfg, engine_ready)
@@ -618,7 +617,8 @@ fn run_cli(args: &[String]) -> Result<(), String> {
 
     match args.get(1).map(String::as_str) {
         None => start_default_ui(&layout),
-        Some("launch") => handle_launch_cmd(&layout, args),
+        Some("launch") => handle_launch_cmd(&layout, args, false),
+        Some("launch-tor") => handle_launch_cmd(&layout, args, true),
         Some("resolve") => {
             println!("ROOT={}", layout.root.display());
             for (k, v) in &layout.dirs {
@@ -669,7 +669,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         Some("sync") => handle_sync_cmd(&layout, args),
         Some("engine") => handle_engine_cmd(&layout, args),
         _ => Err(String::from(
-            "usage: bastion [launch [url]|resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine ...]",
+            "usage: bastion [launch [url]|launch-tor [url]|resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine ...]",
         )),
     }
 }
