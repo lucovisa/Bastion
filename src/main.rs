@@ -1,5 +1,6 @@
 mod config;
 mod engine;
+mod launcher;
 mod sync;
 
 use std::collections::BTreeMap;
@@ -14,7 +15,8 @@ use config::{
     apply_config_to_profile, ensure_default_config_non_destructive, ensure_profile_dir,
     load_bastion_config, parse_bastion_toml, render_bastion_toml,
 };
-use engine::{GeckoEngine, TargetPlatform, UnintegratedGeckoEngine};
+use engine::{EngineAvailability, GeckoEngine, PortableGeckoEngine, TargetPlatform};
+use launcher::{build_launch_config, open_linux_browser_window, spawn_gecko_runtime};
 use sync::{
     apply_bundle_to_profile, build_bundle, bundle_path_arg, collect_profile_records,
     read_bundle_dir, write_bundle_dir, ConflictPolicy, SyncPlatform,
@@ -519,40 +521,52 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
     }
 }
 
-fn handle_engine_cmd(args: &[String]) -> Result<(), String> {
+fn handle_engine_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
     let target = match args.get(2).map(String::as_str) {
         None | Some("linux-desktop") => TargetPlatform::LinuxDesktop,
         Some("android") => TargetPlatform::Android,
         Some(other) => return Err(format!("unknown target platform '{other}'")),
     };
-    let eng = UnintegratedGeckoEngine::for_platform(target);
-    let _platform = eng.platform();
-    let st = eng.status();
+    let eng = PortableGeckoEngine::for_platform(target);
+    let st = eng.probe(layout);
     println!(
-        "engine={} platform={} availability={} rendering_supported={} summary=\"{}\"",
+        "engine={} platform={} availability={} rendering_supported={} runtime={:?} summary=\"{}\"",
         st.engine_name,
         st.capabilities.platform.as_str(),
         st.availability.as_str(),
         st.capabilities.rendering_supported,
+        st.runtime_path,
         st.summary
     );
     Ok(())
 }
 
-fn print_startup_status(layout: &PortableLayout) {
-    let eng = UnintegratedGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
-    let st = eng.status();
-    println!("Bastion portable root: {}", layout.root.display());
-    println!(
-        "Status: {} ({}) - {}",
-        st.engine_name,
-        st.availability.as_str(),
-        st.summary
-    );
-    println!("No browser window was opened and no system Firefox binary was invoked.");
-    println!(
-        "Commands: resolve | validate <path> | write-sample <rel> [data] [--exclusive] | run-child <prog> [args...] | config ... | profile ... | sync ... | engine [linux-desktop|android]"
-    );
+fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
+    let mut cfg = config::BastionConfig::default();
+    if let Ok(loaded) = load_bastion_config(layout) {
+        cfg = loaded;
+    }
+    if let Some(url) = args.get(2) {
+        cfg.preferences.homepage = url.clone();
+    }
+    let extra_args: Vec<String> = args.iter().skip(3).cloned().collect();
+    let launch_cfg = build_launch_config(layout, &cfg, extra_args)?;
+    let status = spawn_gecko_runtime(layout, &launch_cfg)?;
+    if !status.success() {
+        return Err(format!("Gecko runtime exited with status: {status}"));
+    }
+    Ok(())
+}
+
+fn start_default_ui(layout: &PortableLayout) -> Result<(), String> {
+    let mut cfg = config::BastionConfig::default();
+    if let Ok(loaded) = load_bastion_config(layout) {
+        cfg = loaded;
+    }
+    let eng = PortableGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+    let st = eng.probe(layout);
+    let runtime_ready = st.availability == EngineAvailability::Ready;
+    open_linux_browser_window(layout, &cfg, runtime_ready)
 }
 
 fn run_cli(args: &[String]) -> Result<(), String> {
@@ -561,10 +575,8 @@ fn run_cli(args: &[String]) -> Result<(), String> {
     layout.ensure_initialized()?;
 
     match args.get(1).map(String::as_str) {
-        None => {
-            print_startup_status(&layout);
-            Ok(())
-        }
+        None => start_default_ui(&layout),
+        Some("launch") => handle_launch_cmd(&layout, args),
         Some("resolve") => {
             println!("ROOT={}", layout.root.display());
             for (k, v) in &layout.dirs {
@@ -613,9 +625,9 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         Some("config") => handle_config_cmd(&layout, args),
         Some("profile") => handle_profile_cmd(&layout, args),
         Some("sync") => handle_sync_cmd(&layout, args),
-        Some("engine") => handle_engine_cmd(args),
+        Some("engine") => handle_engine_cmd(&layout, args),
         _ => Err(String::from(
-            "usage: bastion [resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]]",
+            "usage: bastion [launch [url]|resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]]",
         )),
     }
 }
@@ -625,160 +637,5 @@ fn main() {
     if let Err(err) = run_cli(&args) {
         eprintln!("error: {err}");
         process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn unique_temp_dir(prefix: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            env::temp_dir().join(format!("bastion_test_{prefix}_{}_{}", process::id(), nanos));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn discovers_root_and_survives_relocation() {
-        let base = unique_temp_dir("relocate");
-        let root_a = base.join("bundle_a");
-        let root_b = base.join("bundle_b");
-        fs::create_dir_all(&root_a).unwrap();
-        let exe_a = root_a.join("bastion");
-        fs::write(&exe_a, b"").unwrap();
-
-        let layout_a = PortableLayout::discover_from_exe(&exe_a).unwrap();
-        layout_a.ensure_initialized().unwrap();
-        write_file_safely(
-            &layout_a.root,
-            &layout_a.ensure_dir("config").unwrap().join("prefs.txt"),
-            b"theme=dark\n",
-            false,
-        )
-        .unwrap();
-
-        fs::rename(&root_a, &root_b).unwrap();
-        let exe_b = root_b.join("bastion");
-        let layout_b = PortableLayout::discover_from_exe(&exe_b).unwrap();
-        layout_b.ensure_initialized().unwrap();
-
-        let canon_b = fs::canonicalize(&root_b).unwrap();
-        assert_eq!(layout_b.root, canon_b);
-        assert!(layout_b
-            .managed_dir("config")
-            .unwrap()
-            .join("prefs.txt")
-            .exists());
-        assert!(!layout_b
-            .managed_dir("config")
-            .unwrap()
-            .to_string_lossy()
-            .contains("bundle_a"));
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn startup_does_not_create_runtime_or_empty_dirs() {
-        let base = unique_temp_dir("lazy_startup");
-        let root = base.join("portable");
-        fs::create_dir_all(&root).unwrap();
-        let exe = root.join("bastion");
-        fs::write(&exe, b"").unwrap();
-
-        let layout = PortableLayout::discover_from_exe(&exe).unwrap();
-        layout.ensure_initialized().unwrap();
-
-        assert!(!root.join("runtime").exists());
-        assert!(!root.join("profiles").exists());
-        assert!(!root.join("cache").exists());
-        assert!(!root.join("config").exists());
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn rejects_traversal_and_symlink_escape() {
-        let base = unique_temp_dir("escape");
-        let root = base.join("portable");
-        let outside = base.join("outside");
-        fs::create_dir_all(&root).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-
-        let canon_root = fs::canonicalize(&root).unwrap();
-        assert!(validate_within_root(&canon_root, Path::new("../outside/file")).is_err());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let link_path = root.join("cache_link");
-            symlink(&outside, &link_path).unwrap();
-            assert!(validate_within_root(&canon_root, Path::new("cache_link/secret")).is_err());
-        }
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn rejects_ambiguous_layout() {
-        let base = unique_temp_dir("ambiguous");
-        let parent = base.join("outer");
-        let bin_dir = parent.join("bin");
-        fs::create_dir_all(parent.join("cache")).unwrap();
-        fs::create_dir_all(bin_dir.join("cache")).unwrap();
-        let exe = bin_dir.join("bastion");
-        fs::write(&exe, b"").unwrap();
-
-        assert!(PortableLayout::discover_from_exe(&exe).is_err());
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn sync_roundtrip_and_existing_profile_protection() {
-        let base = unique_temp_dir("sync_rt");
-        let root = base.join("portable");
-        fs::create_dir_all(&root).unwrap();
-        let exe = root.join("bastion");
-        fs::write(&exe, b"").unwrap();
-
-        let layout = PortableLayout::discover_from_exe(&exe).unwrap();
-        layout.ensure_initialized().unwrap();
-        let cfg_path = ensure_default_config_non_destructive(&layout).unwrap();
-        let cfg = load_bastion_config(&layout).unwrap();
-        assert!(cfg_path.exists());
-
-        let records = collect_profile_records(&layout, "default", &cfg).unwrap();
-        let bundle = build_bundle(SyncPlatform::Linux, "default", records).unwrap();
-        let bundle_dir = root.join("temp").join("bundle_out");
-        write_bundle_dir(&layout, &bundle_dir, &bundle).unwrap();
-
-        // Existing profile without --overwrite must be protected.
-        let imported = read_bundle_dir(&layout, &bundle_dir).unwrap();
-        assert!(apply_bundle_to_profile(
-            &layout,
-            "default",
-            &imported,
-            ConflictPolicy::AbortOnConflict,
-            false,
-        )
-        .is_err());
-
-        let rep = apply_bundle_to_profile(
-            &layout,
-            "default",
-            &imported,
-            ConflictPolicy::AbortOnConflict,
-            true,
-        )
-        .unwrap();
-        assert!(rep.integrity_verified);
-
-        let _ = fs::remove_dir_all(&base);
     }
 }

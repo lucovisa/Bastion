@@ -28,7 +28,7 @@ jobs:
 
           git checkout --detach FETCH_HEAD
 
-      - name: Install Rust
+      - name: Install Rust and GUI dev libs
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -42,8 +42,8 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Install strace and zip
-        run: sudo apt-get update && sudo apt-get install -y strace zip
+      - name: Install build and check tools
+        run: sudo apt-get update && sudo apt-get install -y strace zip libgtk-3-dev pkg-config
 
       - name: Build debug binary
         run: cargo build
@@ -56,14 +56,15 @@ jobs:
 
       - name: Stage clean portable Bastion directory
         run: |
-          rm -rf staging/Bastion Bastion-Linux-x86_64.zip
+          # Сносим staging целиком, чтобы не осталось старых папок или вложенных архивов.
+          rm -rf staging Bastion-Linux-x86_64.zip
           mkdir -p staging/Bastion/icons
           cp target/release/bastion staging/Bastion/bastion
           chmod 755 staging/Bastion/bastion
           cp assets/icons/bastion.png staging/Bastion/icons/bastion.png
           cp assets/icons/bastion.svg staging/Bastion/icons/bastion.svg
 
-          # Include engine/ only if non-empty real runtime files exist.
+          # Кладем engine/ только если там реально есть файлы движка, а не пустая папка.
           if [ -d engine ] && [ -n "$(ls -A engine 2>/dev/null)" ]; then
             cp -r engine staging/Bastion/engine
           fi
@@ -79,8 +80,7 @@ jobs:
 
   android_package:
     runs-on: ubuntu-latest
-    # Requires an Android/GeckoView project (e.g., android/gradlew) and real GeckoView integration
-    # before producing a genuine installable Bastion-Android.apk.
+    # Включаем job только когда в репозитории появится реальный Android-проект с GeckoView.
     if: false
     steps:
       - name: Build Android GeckoView APK

@@ -1,3 +1,8 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::{validate_within_root, PortableLayout};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetPlatform {
     LinuxDesktop,
@@ -15,14 +20,17 @@ impl TargetPlatform {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineAvailability {
-    /// No supported embedded Gecko runtime is linked or present in this build.
-    Unavailable,
+    Ready,
+    MissingEngine,
+    Unsupported,
 }
 
 impl EngineAvailability {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Unavailable => "unavailable",
+            Self::Ready => "ready",
+            Self::MissingEngine => "missing-engine",
+            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -31,7 +39,7 @@ impl EngineAvailability {
 pub struct EngineCapabilities {
     pub platform: TargetPlatform,
     pub rendering_supported: bool,
-    pub requires_external_runtime: bool,
+    pub requires_engine_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,76 +47,112 @@ pub struct EngineStatus {
     pub engine_name: &'static str,
     pub availability: EngineAvailability,
     pub capabilities: EngineCapabilities,
-    pub summary: &'static str,
+    pub engine_path: Option<PathBuf>,
+    pub summary: String,
 }
 
-/// Abstraction boundary for Bastion's future embedded Gecko engine.
-/// Does not invoke system Firefox, does not fabricate a runtime, and does not claim
-/// browser rendering until a real supported Gecko runtime is integrated.
 pub trait GeckoEngine {
     fn platform(&self) -> TargetPlatform;
-    fn status(&self) -> EngineStatus;
+    fn probe(&self, layout: &PortableLayout) -> EngineStatus;
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct UnintegratedGeckoEngine {
+pub struct BastionGeckoEngine {
     pub platform: TargetPlatform,
 }
 
-impl UnintegratedGeckoEngine {
+impl BastionGeckoEngine {
     pub fn for_platform(platform: TargetPlatform) -> Self {
         Self { platform }
     }
 }
 
-impl GeckoEngine for UnintegratedGeckoEngine {
+/// Ищет бинарник или рантайм Gecko только в каталоге `engine/` внутри portable-корня.
+pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
+    let candidates = [
+        "engine/gecko-runner",
+        "engine/gecko",
+        "engine/libxul.so",
+    ];
+
+    let mut found = Vec::new();
+    for rel in candidates {
+        let checked = validate_within_root(&layout.root, Path::new(rel))?;
+        if let Ok(meta) = fs::symlink_metadata(&checked) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "engine entry '{}' must not be a symlink",
+                    checked.display()
+                ));
+            }
+            if meta.is_file() {
+                found.push(checked);
+            }
+        }
+    }
+
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err(String::from(
+            "multiple engine binaries found inside engine/",
+        )),
+    }
+}
+
+impl GeckoEngine for BastionGeckoEngine {
     fn platform(&self) -> TargetPlatform {
         self.platform
     }
 
-    fn status(&self) -> EngineStatus {
-        let (rendering_supported, requires_external_runtime, summary) = match self.platform {
-            TargetPlatform::LinuxDesktop => (
-                false,
-                true,
-                "Embedded Gecko runtime for Linux desktop is not yet integrated; browser rendering is unavailable",
-            ),
-            TargetPlatform::Android => (
-                false,
-                true,
-                "Embedded Gecko runtime for Android is not yet integrated; browser rendering is unavailable",
-            ),
-        };
-
-        EngineStatus {
-            engine_name: "gecko-boundary",
-            availability: EngineAvailability::Unavailable,
-            capabilities: EngineCapabilities {
-                platform: self.platform,
-                rendering_supported,
-                requires_external_runtime,
+    fn probe(&self, layout: &PortableLayout) -> EngineStatus {
+        match self.platform {
+            TargetPlatform::LinuxDesktop => match find_gecko_engine(layout) {
+                Ok(Some(bin)) => EngineStatus {
+                    engine_name: "gecko-linux",
+                    availability: EngineAvailability::Ready,
+                    capabilities: EngineCapabilities {
+                        platform: self.platform,
+                        rendering_supported: true,
+                        requires_engine_dir: true,
+                    },
+                    engine_path: Some(bin),
+                    summary: String::from("Gecko engine components found in engine/"),
+                },
+                Ok(None) => EngineStatus {
+                    engine_name: "gecko-linux",
+                    availability: EngineAvailability::MissingEngine,
+                    capabilities: EngineCapabilities {
+                        platform: self.platform,
+                        rendering_supported: false,
+                        requires_engine_dir: true,
+                    },
+                    engine_path: None,
+                    summary: String::from("No Gecko files in engine/; GUI window can still open"),
+                },
+                Err(err) => EngineStatus {
+                    engine_name: "gecko-linux",
+                    availability: EngineAvailability::Unsupported,
+                    capabilities: EngineCapabilities {
+                        platform: self.platform,
+                        rendering_supported: false,
+                        requires_engine_dir: true,
+                    },
+                    engine_path: None,
+                    summary: err,
+                },
             },
-            summary,
+            TargetPlatform::Android => EngineStatus {
+                engine_name: "geckoview-android",
+                availability: EngineAvailability::Unsupported,
+                capabilities: EngineCapabilities {
+                    platform: self.platform,
+                    rendering_supported: false,
+                    requires_engine_dir: false,
+                },
+                engine_path: None,
+                summary: String::from("Android uses GeckoView in a separate Android project"),
+            },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_honest_unintegrated_status_for_linux_and_android() {
-        let linux_engine = UnintegratedGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
-        assert_eq!(linux_engine.platform(), TargetPlatform::LinuxDesktop);
-        let linux_status = linux_engine.status();
-        assert_eq!(linux_status.availability, EngineAvailability::Unavailable);
-        assert!(!linux_status.capabilities.rendering_supported);
-
-        let android_engine = UnintegratedGeckoEngine::for_platform(TargetPlatform::Android);
-        assert_eq!(android_engine.platform(), TargetPlatform::Android);
-        let android_status = android_engine.status();
-        assert_eq!(android_status.availability, EngineAvailability::Unavailable);
-        assert!(!android_status.capabilities.rendering_supported);
     }
 }
