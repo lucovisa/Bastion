@@ -148,7 +148,7 @@ impl Default for BastionConfig {
                 dns_over_https: true,
             },
             engine: EngineSection {
-                auto_update: true,
+                auto_update: false,
                 update_url: String::new(),
                 expected_sha256: String::new(),
             },
@@ -236,9 +236,7 @@ fn validate_engine_settings(eng: &EngineSection) -> Result<(), String> {
         ));
     }
     let sha = eng.expected_sha256.trim();
-    if !sha.is_empty()
-        && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
-    {
+    if !sha.is_empty() && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit())) {
         return Err(String::from(
             "engine.expected_sha256 must be a 64-character hex string or empty",
         ));
@@ -595,7 +593,10 @@ pub fn ensure_default_config_non_destructive(
     Ok(path)
 }
 
-pub fn save_bastion_config(layout: &PortableLayout, cfg: &BastionConfig) -> Result<std::path::PathBuf, String> {
+pub fn save_bastion_config(
+    layout: &PortableLayout,
+    cfg: &BastionConfig,
+) -> Result<std::path::PathBuf, String> {
     validate_config(cfg)?;
     let cfg_dir = layout.managed_dir("config")?;
     create_dir_safely(&layout.root, cfg_dir)?;
@@ -685,7 +686,10 @@ update_url = "https://example.invalid/gecko-linux.tar.gz"
         let cfg = parse_bastion_toml(raw).unwrap();
         assert_eq!(cfg.profile.active, "work");
         assert!(!cfg.engine.auto_update);
-        assert_eq!(cfg.engine.update_url, "https://example.invalid/gecko-linux.tar.gz");
+        assert_eq!(
+            cfg.engine.update_url,
+            "https://example.invalid/gecko-linux.tar.gz"
+        );
     }
 
     #[test]

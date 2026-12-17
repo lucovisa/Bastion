@@ -70,7 +70,8 @@ impl BastionGeckoEngine {
     }
 }
 
-/// Ищет исполняемый бинарник Gecko только в каталоге `engine/` внутри portable-корня.
+/// Ищет исполняемый бинарник Gecko только внутри `layout.root/engine/`.
+/// Не создаёт каталоги и не трогает внешние пути.
 pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
     let candidates = ["engine/gecko-runner", "engine/gecko"];
 
@@ -93,7 +94,9 @@ pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, Str
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
-        _ => Err(String::from("multiple engine binaries found inside engine/")),
+        _ => Err(String::from(
+            "multiple engine binaries found inside engine/",
+        )),
     }
 }
 
@@ -125,7 +128,7 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: None,
-                    summary: String::from("Engine not installed in engine/; use download/update"),
+                    summary: String::from("Engine not found in engine/; use download/update"),
                 },
                 Err(err) => EngineStatus {
                     engine_name: "gecko-linux",
@@ -154,18 +157,17 @@ impl GeckoEngine for BastionGeckoEngine {
     }
 }
 
-/// Скачивает бинарник движка по URL из конфига (или переданному URL), проверяет SHA-256
-/// (если задан) и кладёт в `engine/gecko-runner` внутри portable-корня.
+/// Скачивает бинарник движка по явно заданному HTTP/HTTPS URL, проверяет SHA-256 (если указан)
+/// и сохраняет в `layout.root/engine/gecko-runner` только при явном вызове обновления.
 pub fn download_or_update_engine(
     layout: &PortableLayout,
     cfg: &BastionConfig,
     override_url: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let raw_url = override_url.unwrap_or(cfg.engine.update_url.trim());
-    let url = raw_url.trim();
+    let url = override_url.unwrap_or(cfg.engine.update_url.trim()).trim();
     if url.is_empty() {
         return Err(String::from(
-            "engine update URL is empty; set engine.update_url in bastion.toml or pass a URL",
+            "engine update URL is empty; set engine.update_url or pass a URL",
         ));
     }
     if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -174,10 +176,11 @@ pub fn download_or_update_engine(
 
     let temp_dir = layout.managed_dir("temp")?;
     create_dir_safely(&layout.root, temp_dir)?;
-    let downloaded_tmp = validate_within_root(&layout.root, &temp_dir.join("gecko-runner.download"))?;
+    let downloaded_tmp =
+        validate_within_root(&layout.root, &temp_dir.join("gecko-runner.download"))?;
 
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "120", "-o"])
+        .args(["-fsSL", "--proto", "=http,https", "--max-time", "120", "-o"])
         .arg(&downloaded_tmp)
         .arg(url)
         .output()
@@ -220,7 +223,6 @@ pub fn download_or_update_engine(
     Ok(target_bin)
 }
 
-/// Если в конфиге включено `engine.auto_update` и задан `update_url`, обновляет движок.
 pub fn run_auto_update_if_enabled(
     layout: &PortableLayout,
     cfg: &BastionConfig,
