@@ -13,9 +13,12 @@ use std::process::{self, Command};
 
 use config::{
     apply_config_to_profile, ensure_default_config_non_destructive, ensure_profile_dir,
-    load_bastion_config, parse_bastion_toml, render_bastion_toml,
+    load_bastion_config, parse_bastion_toml, render_bastion_toml, save_bastion_config,
 };
-use engine::{EngineAvailability, GeckoEngine, PortableGeckoEngine, TargetPlatform};
+use engine::{
+    download_or_update_engine, run_auto_update_if_enabled, BastionGeckoEngine, EngineAvailability,
+    GeckoEngine, TargetPlatform,
+};
 use launcher::{build_launch_config, open_linux_browser_window, spawn_gecko_runtime};
 use sync::{
     apply_bundle_to_profile, build_bundle, bundle_path_arg, collect_profile_records,
@@ -522,30 +525,56 @@ fn handle_sync_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Strin
 }
 
 fn handle_engine_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
-    let target = match args.get(2).map(String::as_str) {
-        None | Some("linux-desktop") => TargetPlatform::LinuxDesktop,
-        Some("android") => TargetPlatform::Android,
-        Some(other) => return Err(format!("unknown target platform '{other}'")),
-    };
-    let eng = PortableGeckoEngine::for_platform(target);
-    let st = eng.probe(layout);
-    println!(
-        "engine={} platform={} availability={} rendering_supported={} runtime={:?} summary=\"{}\"",
-        st.engine_name,
-        st.capabilities.platform.as_str(),
-        st.availability.as_str(),
-        st.capabilities.rendering_supported,
-        st.runtime_path,
-        st.summary
-    );
-    Ok(())
+    match args.get(2).map(String::as_str) {
+        Some("download") | Some("update") => {
+            let mut cfg = load_bastion_config(layout).unwrap_or_default();
+            if let Some(url) = args.get(3) {
+                cfg.engine.update_url = url.clone();
+                let _ = save_bastion_config(layout, &cfg);
+            }
+            let bin = download_or_update_engine(layout, &cfg, args.get(3).map(String::as_str))?;
+            println!("engine_installed={}", bin.display());
+            Ok(())
+        }
+        Some("auto-update") => {
+            let val = args
+                .get(3)
+                .ok_or_else(|| String::from("engine auto-update requires <true|false>"))?;
+            let enabled = match val.as_str() {
+                "true" | "1" | "on" => true,
+                "false" | "0" | "off" => false,
+                _ => return Err(String::from("auto-update must be true or false")),
+            };
+            let mut cfg = load_bastion_config(layout).unwrap_or_default();
+            cfg.engine.auto_update = enabled;
+            save_bastion_config(layout, &cfg)?;
+            println!("auto_update={enabled}");
+            Ok(())
+        }
+        _ => {
+            let target = match args.get(2).map(String::as_str) {
+                None | Some("linux-desktop") => TargetPlatform::LinuxDesktop,
+                Some("android") => TargetPlatform::Android,
+                Some(other) => return Err(format!("unknown target platform '{other}'")),
+            };
+            let eng = BastionGeckoEngine::for_platform(target);
+            let st = eng.probe(layout);
+            println!(
+                "engine={} platform={} availability={} rendering_supported={} path={:?} summary=\"{}\"",
+                st.engine_name,
+                st.capabilities.platform.as_str(),
+                st.availability.as_str(),
+                st.capabilities.rendering_supported,
+                st.engine_path,
+                st.summary
+            );
+            Ok(())
+        }
+    }
 }
 
 fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), String> {
-    let mut cfg = config::BastionConfig::default();
-    if let Ok(loaded) = load_bastion_config(layout) {
-        cfg = loaded;
-    }
+    let mut cfg = load_bastion_config(layout).unwrap_or_default();
     if let Some(url) = args.get(2) {
         cfg.preferences.homepage = url.clone();
     }
@@ -553,20 +582,20 @@ fn handle_launch_cmd(layout: &PortableLayout, args: &[String]) -> Result<(), Str
     let launch_cfg = build_launch_config(layout, &cfg, extra_args)?;
     let status = spawn_gecko_runtime(layout, &launch_cfg)?;
     if !status.success() {
-        return Err(format!("Gecko runtime exited with status: {status}"));
+        return Err(format!("Gecko engine exited with status: {status}"));
     }
     Ok(())
 }
 
 fn start_default_ui(layout: &PortableLayout) -> Result<(), String> {
-    let mut cfg = config::BastionConfig::default();
-    if let Ok(loaded) = load_bastion_config(layout) {
-        cfg = loaded;
+    let cfg = load_bastion_config(layout).unwrap_or_default();
+    if let Err(err) = run_auto_update_if_enabled(layout, &cfg) {
+        eprintln!("auto-update warning: {err}");
     }
-    let eng = PortableGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
+    let eng = BastionGeckoEngine::for_platform(TargetPlatform::LinuxDesktop);
     let st = eng.probe(layout);
-    let runtime_ready = st.availability == EngineAvailability::Ready;
-    open_linux_browser_window(layout, &cfg, runtime_ready)
+    let engine_ready = st.availability == EngineAvailability::Ready;
+    open_linux_browser_window(layout, &cfg, engine_ready)
 }
 
 fn run_cli(args: &[String]) -> Result<(), String> {
@@ -627,7 +656,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         Some("sync") => handle_sync_cmd(&layout, args),
         Some("engine") => handle_engine_cmd(&layout, args),
         _ => Err(String::from(
-            "usage: bastion [launch [url]|resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine [linux-desktop|android]]",
+            "usage: bastion [launch [url]|resolve|validate <path>|write-sample <rel> [data] [--exclusive]|run-child <prog> [args...]|config ...|profile ...|sync ...|engine ...]",
         )),
     }
 }

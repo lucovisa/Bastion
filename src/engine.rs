@@ -1,7 +1,10 @@
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use crate::{validate_within_root, PortableLayout};
+use crate::config::BastionConfig;
+use crate::{create_dir_safely, validate_within_root, write_file_safely, PortableLayout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetPlatform {
@@ -67,9 +70,9 @@ impl BastionGeckoEngine {
     }
 }
 
-/// Ищет бинарник или рантайм Gecko только в каталоге `engine/` внутри portable-корня.
+/// Ищет исполняемый бинарник Gecko только в каталоге `engine/` внутри portable-корня.
 pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, String> {
-    let candidates = ["engine/gecko-runner", "engine/gecko", "engine/libxul.so"];
+    let candidates = ["engine/gecko-runner", "engine/gecko"];
 
     let mut found = Vec::new();
     for rel in candidates {
@@ -90,9 +93,7 @@ pub fn find_gecko_engine(layout: &PortableLayout) -> Result<Option<PathBuf>, Str
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
-        _ => Err(String::from(
-            "multiple engine binaries found inside engine/",
-        )),
+        _ => Err(String::from("multiple engine binaries found inside engine/")),
     }
 }
 
@@ -113,7 +114,7 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: Some(bin),
-                    summary: String::from("Gecko engine components found in engine/"),
+                    summary: String::from("Gecko engine ready in engine/"),
                 },
                 Ok(None) => EngineStatus {
                     engine_name: "gecko-linux",
@@ -124,7 +125,7 @@ impl GeckoEngine for BastionGeckoEngine {
                         requires_engine_dir: true,
                     },
                     engine_path: None,
-                    summary: String::from("No Gecko files in engine/; GUI window can still open"),
+                    summary: String::from("Engine not installed in engine/; use download/update"),
                 },
                 Err(err) => EngineStatus {
                     engine_name: "gecko-linux",
@@ -151,4 +152,82 @@ impl GeckoEngine for BastionGeckoEngine {
             },
         }
     }
+}
+
+/// Скачивает бинарник движка по URL из конфига (или переданному URL), проверяет SHA-256
+/// (если задан) и кладёт в `engine/gecko-runner` внутри portable-корня.
+pub fn download_or_update_engine(
+    layout: &PortableLayout,
+    cfg: &BastionConfig,
+    override_url: Option<&str>,
+) -> Result<PathBuf, String> {
+    let raw_url = override_url.unwrap_or(cfg.engine.update_url.trim());
+    let url = raw_url.trim();
+    if url.is_empty() {
+        return Err(String::from(
+            "engine update URL is empty; set engine.update_url in bastion.toml or pass a URL",
+        ));
+    }
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(format!("unsupported engine update URL '{url}'"));
+    }
+
+    let temp_dir = layout.managed_dir("temp")?;
+    create_dir_safely(&layout.root, temp_dir)?;
+    let downloaded_tmp = validate_within_root(&layout.root, &temp_dir.join("gecko-runner.download"))?;
+
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "120", "-o"])
+        .arg(&downloaded_tmp)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("failed running curl to download engine: {e}"))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(&downloaded_tmp);
+        return Err(format!(
+            "engine download failed with status {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let bytes = fs::read(&downloaded_tmp)
+        .map_err(|e| format!("failed reading downloaded engine binary: {e}"))?;
+    let _ = fs::remove_file(&downloaded_tmp);
+
+    if bytes.is_empty() {
+        return Err(String::from("downloaded engine binary is empty"));
+    }
+
+    let expected_sha = cfg.engine.expected_sha256.trim().to_ascii_lowercase();
+    if !expected_sha.is_empty() {
+        let actual_sha = crate::sync::sha256_bytes(&bytes);
+        if actual_sha != expected_sha {
+            return Err(format!(
+                "engine SHA-256 mismatch: got {actual_sha}, expected {expected_sha}"
+            ));
+        }
+    }
+
+    let engine_dir = validate_within_root(&layout.root, Path::new("engine"))?;
+    create_dir_safely(&layout.root, &engine_dir)?;
+    let target_bin = validate_within_root(&layout.root, &engine_dir.join("gecko-runner"))?;
+    write_file_safely(&layout.root, &target_bin, &bytes, false)?;
+    fs::set_permissions(&target_bin, Permissions::from_mode(0o755))
+        .map_err(|e| format!("failed setting executable bit on engine binary: {e}"))?;
+
+    Ok(target_bin)
+}
+
+/// Если в конфиге включено `engine.auto_update` и задан `update_url`, обновляет движок.
+pub fn run_auto_update_if_enabled(
+    layout: &PortableLayout,
+    cfg: &BastionConfig,
+) -> Result<Option<PathBuf>, String> {
+    if !cfg.engine.auto_update || cfg.engine.update_url.trim().is_empty() {
+        return Ok(None);
+    }
+    let updated = download_or_update_engine(layout, cfg, None)?;
+    Ok(Some(updated))
 }

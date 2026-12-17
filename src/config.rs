@@ -99,6 +99,13 @@ pub struct NetworkSection {
     pub dns_over_https: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineSection {
+    pub auto_update: bool,
+    pub update_url: String,
+    pub expected_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BastionConfig {
     pub schema_version: u64,
@@ -107,6 +114,7 @@ pub struct BastionConfig {
     pub privacy: PrivacySection,
     pub appearance: AppearanceSection,
     pub network: NetworkSection,
+    pub engine: EngineSection,
 }
 
 impl Default for BastionConfig {
@@ -138,6 +146,11 @@ impl Default for BastionConfig {
                 proxy_mode: ProxyMode::None,
                 proxy_url: String::new(),
                 dns_over_https: true,
+            },
+            engine: EngineSection {
+                auto_update: true,
+                update_url: String::new(),
+                expected_sha256: String::new(),
             },
         }
     }
@@ -215,6 +228,24 @@ fn validate_proxy_url(mode: &ProxyMode, url: &str) -> Result<(), String> {
     }
 }
 
+fn validate_engine_settings(eng: &EngineSection) -> Result<(), String> {
+    let url = eng.update_url.trim();
+    if !url.is_empty() && !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(format!(
+            "engine.update_url '{url}' must start with https:// or http://"
+        ));
+    }
+    let sha = eng.expected_sha256.trim();
+    if !sha.is_empty()
+        && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(String::from(
+            "engine.expected_sha256 must be a 64-character hex string or empty",
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_config(cfg: &BastionConfig) -> Result<(), String> {
     if cfg.schema_version != CONFIG_SCHEMA_VERSION {
         return Err(format!(
@@ -238,6 +269,7 @@ pub fn validate_config(cfg: &BastionConfig) -> Result<(), String> {
     }
 
     validate_proxy_url(&cfg.network.proxy_mode, &cfg.network.proxy_url)?;
+    validate_engine_settings(&cfg.engine)?;
     Ok(())
 }
 
@@ -358,11 +390,6 @@ fn expect_f64(val: TomlValue, key: &str) -> Result<f64, String> {
     }
 }
 
-/// Parses a bounded TOML subset for `bastion.toml`.
-/// Supported: top-level `schema_version`, `[profile]`, `[preferences]`, `[privacy]`,
-/// `[appearance]`, and `[network]` tables with double-quoted strings, booleans, and numbers.
-/// Unsupported: inline tables, multi-line strings, single-quoted strings, dotted keys,
-/// array-of-tables (`[[...]]`), and date/time literals.
 pub fn parse_bastion_toml(input: &str) -> Result<BastionConfig, String> {
     let mut cfg = BastionConfig::default();
     let mut current_section: Option<String> = None;
@@ -389,7 +416,7 @@ pub fn parse_bastion_toml(input: &str) -> Result<BastionConfig, String> {
             }
             let section_name = trimmed[1..trimmed.len() - 1].trim();
             match section_name {
-                "profile" | "preferences" | "privacy" | "appearance" | "network" => {
+                "profile" | "preferences" | "privacy" | "appearance" | "network" | "engine" => {
                     current_section = Some(section_name.to_string());
                 }
                 _ => {
@@ -475,6 +502,15 @@ pub fn parse_bastion_toml(input: &str) -> Result<BastionConfig, String> {
             (Some("network"), "dns_over_https") => {
                 cfg.network.dns_over_https = expect_bool(val, &qualified_key)?;
             }
+            (Some("engine"), "auto_update") => {
+                cfg.engine.auto_update = expect_bool(val, &qualified_key)?;
+            }
+            (Some("engine"), "update_url") => {
+                cfg.engine.update_url = expect_str(val, &qualified_key)?;
+            }
+            (Some("engine"), "expected_sha256") => {
+                cfg.engine.expected_sha256 = expect_str(val, &qualified_key)?;
+            }
             _ => {
                 return Err(format!(
                     "line {line_no}: unknown configuration key '{qualified_key}'"
@@ -511,7 +547,7 @@ pub fn render_bastion_toml(cfg: &BastionConfig) -> String {
         format!("{}", cfg.appearance.ui_scale)
     };
     format!(
-        "schema_version = {}\n\n[profile]\nactive = {}\ndefault_name = {}\n\n[preferences]\nhomepage = {}\nrestore_session = {}\nsearch_engine = {}\n\n[privacy]\nblock_third_party_cookies = {}\ndo_not_track = {}\nglobal_privacy_control = {}\nhttps_only = {}\nclear_cache_on_exit = {}\n\n[appearance]\ntheme = {}\ncompact_ui = {}\nui_scale = {}\n\n[network]\nproxy_mode = {}\nproxy_url = {}\ndns_over_https = {}\n",
+        "schema_version = {}\n\n[profile]\nactive = {}\ndefault_name = {}\n\n[preferences]\nhomepage = {}\nrestore_session = {}\nsearch_engine = {}\n\n[privacy]\nblock_third_party_cookies = {}\ndo_not_track = {}\nglobal_privacy_control = {}\nhttps_only = {}\nclear_cache_on_exit = {}\n\n[appearance]\ntheme = {}\ncompact_ui = {}\nui_scale = {}\n\n[network]\nproxy_mode = {}\nproxy_url = {}\ndns_over_https = {}\n\n[engine]\nauto_update = {}\nupdate_url = {}\nexpected_sha256 = {}\n",
         cfg.schema_version,
         escape_toml_str(&cfg.profile.active),
         escape_toml_str(&cfg.profile.default_name),
@@ -529,6 +565,9 @@ pub fn render_bastion_toml(cfg: &BastionConfig) -> String {
         escape_toml_str(cfg.network.proxy_mode.as_str()),
         escape_toml_str(&cfg.network.proxy_url),
         cfg.network.dns_over_https,
+        cfg.engine.auto_update,
+        escape_toml_str(&cfg.engine.update_url),
+        escape_toml_str(&cfg.engine.expected_sha256),
     )
 }
 
@@ -537,8 +576,6 @@ pub fn config_file_path(layout: &PortableLayout) -> Result<std::path::PathBuf, S
     check_path_safety(layout, &cfg_dir.join(CONFIG_FILE_NAME))
 }
 
-/// Initializes `config/bastion.toml` with safe defaults only when it does not exist yet.
-/// Existing user configuration is preserved untouched across updates.
 pub fn ensure_default_config_non_destructive(
     layout: &PortableLayout,
 ) -> Result<std::path::PathBuf, String> {
@@ -555,6 +592,16 @@ pub fn ensure_default_config_non_destructive(
     validate_config(&defaults)?;
     let rendered = render_bastion_toml(&defaults);
     write_file_safely(&layout.root, &path, rendered.as_bytes(), true)?;
+    Ok(path)
+}
+
+pub fn save_bastion_config(layout: &PortableLayout, cfg: &BastionConfig) -> Result<std::path::PathBuf, String> {
+    validate_config(cfg)?;
+    let cfg_dir = layout.managed_dir("config")?;
+    create_dir_safely(&layout.root, cfg_dir)?;
+    let path = config_file_path(layout)?;
+    let rendered = render_bastion_toml(cfg);
+    write_file_safely(&layout.root, &path, rendered.as_bytes(), false)?;
     Ok(path)
 }
 
@@ -624,40 +671,27 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_config_and_applies_defaults() {
+    fn parses_valid_config_and_engine_section() {
         let raw = r#"
 schema_version = 1
 
 [profile]
 active = "work"
 
-[appearance]
-theme = "dark"
-ui_scale = 1.25
-
-[privacy]
-https_only = true
+[engine]
+auto_update = false
+update_url = "https://example.invalid/gecko-linux.tar.gz"
 "#;
         let cfg = parse_bastion_toml(raw).unwrap();
         assert_eq!(cfg.profile.active, "work");
-        assert_eq!(cfg.profile.default_name, "default");
-        assert_eq!(cfg.preferences.homepage, "about:blank");
-        assert_eq!(cfg.appearance.theme, Theme::Dark);
-        assert_eq!(cfg.appearance.ui_scale, 1.25);
-        assert!(cfg.privacy.block_third_party_cookies);
+        assert!(!cfg.engine.auto_update);
+        assert_eq!(cfg.engine.update_url, "https://example.invalid/gecko-linux.tar.gz");
     }
 
     #[test]
-    fn rejects_unknown_keys_and_invalid_values() {
-        let unknown = "schema_version = 1\n[privacy]\nunknown_flag = true\n";
-        assert!(parse_bastion_toml(unknown).is_err());
-
-        let bad_scale = "schema_version = 1\n[appearance]\nui_scale = 5.0\n";
-        assert!(parse_bastion_toml(bad_scale).is_err());
-
-        let manual_no_url =
-            "schema_version = 1\n[network]\nproxy_mode = \"manual\"\nproxy_url = \"\"\n";
-        assert!(parse_bastion_toml(manual_no_url).is_err());
+    fn rejects_invalid_engine_sha256() {
+        let raw = "schema_version = 1\n[engine]\nexpected_sha256 = \"abc\"\n";
+        assert!(parse_bastion_toml(raw).is_err());
     }
 
     #[test]

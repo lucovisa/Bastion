@@ -1,10 +1,10 @@
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use crate::config::BastionConfig;
-use crate::engine::find_bundled_runtime;
+use crate::engine::find_gecko_engine;
 use crate::PortableLayout;
 
 pub const DESKTOP_PROFILE_NAME: &str = "desktop-default";
@@ -32,10 +32,8 @@ pub fn build_launch_config(
     cfg: &BastionConfig,
     extra_args: Vec<String>,
 ) -> Result<LaunchConfig, String> {
-    let runtime_exe = find_bundled_runtime(layout)?.ok_or_else(|| {
-        String::from(
-            "bundled Gecko runtime not found in engine/ or runtime/; system browser is not used",
-        )
+    let runtime_exe = find_gecko_engine(layout)?.ok_or_else(|| {
+        String::from("Gecko engine binary not found in engine/; download it in engine settings")
     })?;
     let profile_dir = prepare_desktop_profile(layout)?;
 
@@ -47,7 +45,6 @@ pub fn build_launch_config(
     })
 }
 
-/// Запускает поставляемый в комплекте бинарник движка с изолированным профилем.
 pub fn spawn_gecko_runtime(
     layout: &PortableLayout,
     launch_cfg: &LaunchConfig,
@@ -69,18 +66,16 @@ pub fn spawn_gecko_runtime(
 
     cmd.status().map_err(|e| {
         format!(
-            "failed launching bundled Gecko runtime '{}': {e}",
+            "failed launching Gecko engine '{}': {e}",
             validated_runtime.display()
         )
     })
 }
 
-/// Открывает окно Bastion на Linux. Если поставляемый Gecko runtime уже лежит в engine/ или runtime/,
-/// кнопка «Открыть в Gecko» запускает его с профилем из конфига.
 pub fn open_linux_browser_window(
     layout: &PortableLayout,
     cfg: &BastionConfig,
-    runtime_available: bool,
+    engine_ready: bool,
 ) -> Result<(), String> {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return Err(String::from(
@@ -95,7 +90,6 @@ pub fn open_linux_browser_window(
         String::new()
     };
 
-    // Используем GTK3 через PyGObject, если доступен, чтобы быстро дать рабочее окно без лишних C-зависимостей.
     let py_script = r#"
 import os, sys, subprocess, gi
 gi.require_version("Gtk", "3.0")
@@ -103,12 +97,14 @@ from gi.repository import Gtk, GdkPixbuf
 
 homepage = sys.argv[1]
 profile = sys.argv[2]
-runtime_ready = sys.argv[3] == "1"
+engine_ready = sys.argv[3] == "1"
 icon_file = sys.argv[4]
 exe_path = sys.argv[5]
+auto_update = sys.argv[6] == "1"
+update_url = sys.argv[7]
 
 win = Gtk.Window(title="Bastion")
-win.set_default_size(960, 640)
+win.set_default_size(980, 660)
 if icon_file and os.path.exists(icon_file):
     try:
         win.set_icon(GdkPixbuf.Pixbuf.new_from_file(icon_file))
@@ -125,8 +121,21 @@ go_btn = Gtk.Button(label="Открыть")
 topbar.pack_start(url_entry, True, True, 0)
 topbar.pack_start(go_btn, False, False, 0)
 
+engine_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+url_upd_entry = Gtk.Entry()
+url_upd_entry.set_placeholder_text("URL движка (https://...)")
+url_upd_entry.set_text(update_url)
+download_btn = Gtk.Button(label="Скачать")
+update_btn = Gtk.Button(label="Обновить")
+auto_chk = Gtk.CheckButton(label="Автообновление")
+auto_chk.set_active(auto_update)
+engine_box.pack_start(url_upd_entry, True, True, 0)
+engine_box.pack_start(download_btn, False, False, 0)
+engine_box.pack_start(update_btn, False, False, 0)
+engine_box.pack_start(auto_chk, False, False, 0)
+
 status_label = Gtk.Label(
-    label=f"Профиль: {profile} | Движок: {'готов' if runtime_ready else 'runtime не найден в engine/'}",
+    label=f"Профиль: {profile} | Движок Gecko: {'готов' if engine_ready else 'не установлен'}",
     xalign=0,
 )
 
@@ -137,25 +146,38 @@ buf = body.get_buffer()
 buf.set_text(
     "Bastion Desktop (Linux)\n\n"
     f"Домашняя страница: {homepage}\n"
-    f"Каталог профиля: {profile}\n\n"
-    + (
-        "Нажмите «Открыть», чтобы запустить поставляемый Gecko runtime с текущим URL."
-        if runtime_ready
-        else "Положите runtime в папку engine/ рядом с bastion, чтобы запускать рендер Gecko."
-    )
+    f"Профиль: {profile}\n"
+    "Вкладка/блок настроек «Движок»: укажите URL, нажмите «Скачать» или «Обновить» и переключите «Автообновление»."
 )
 
 def on_open(_widget):
     target = url_entry.get_text().strip() or homepage
-    if runtime_ready:
-        subprocess.Popen([exe_path, "launch", target])
-    else:
-        buf.set_text(f"Runtime не найден в engine/. Выбран адрес: {target}")
+    subprocess.Popen([exe_path, "launch", target])
+
+def run_engine_action(mode):
+    u = url_upd_entry.get_text().strip()
+    args = [exe_path, "engine", mode]
+    if u:
+        args.append(u)
+    res = subprocess.run(args, capture_output=True, text=True)
+    out = (res.stdout + "\n" + res.stderr).strip()
+    buf.set_text(out or f"Команда {mode} завершилась с кодом {res.returncode}")
+
+def on_auto_toggled(chk):
+    flag = "true" if chk.get_active() else "false"
+    res = subprocess.run([exe_path, "engine", "auto-update", flag], capture_output=True, text=True)
+    out = (res.stdout + "\n" + res.stderr).strip()
+    if out:
+        buf.set_text(out)
 
 go_btn.connect("clicked", on_open)
 url_entry.connect("activate", on_open)
+download_btn.connect("clicked", lambda _w: run_engine_action("download"))
+update_btn.connect("clicked", lambda _w: run_engine_action("update"))
+auto_chk.connect("toggled", on_auto_toggled)
 
 vbox.pack_start(topbar, False, False, 0)
+vbox.pack_start(engine_box, False, False, 0)
 vbox.pack_start(status_label, False, False, 0)
 vbox.pack_start(body, True, True, 0)
 win.add(vbox)
@@ -172,9 +194,11 @@ Gtk.main()
         .arg(py_script)
         .arg(&cfg.preferences.homepage)
         .arg(&profile_dir)
-        .arg(if runtime_available { "1" } else { "0" })
+        .arg(if engine_ready { "1" } else { "0" })
         .arg(&icon_arg)
         .arg(&exe_path)
+        .arg(if cfg.engine.auto_update { "1" } else { "0" })
+        .arg(&cfg.engine.update_url)
         .status()
         .map_err(|e| format!("failed launching GUI window: {e}"))?;
 
